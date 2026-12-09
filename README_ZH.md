@@ -273,20 +273,37 @@ python3 python/linux-unlock.py uninstall-timer
   python3 python/linux-unlock.py restore --binary ~/.antigravity-server/bin/<版本号>/language_server
   ```
 
-## 目录说明
+## 工作原理
 
-- `unlock.js`：统一命令行入口（`status` / `desktop` / `cli` / `vscode` / `pe` / `elf` / `ssh-asar`）
-- `lib/guards.js`：官方 macOS（`/Applications/Antigravity.app`）、Windows 11 与 Linux（`/opt/Antigravity`、`/usr/share/antigravity`）桌面安装目录只读保护及备份状态目录
-- `lib/binary-utils.js`：Go `.gopclntab` 符号扫描与 `x86-64` / `ARM64` 候选函数指令结构自适应分析
-- `lib/pe-unlock.js`：Windows 11 PE32+ (`x86-64` / `arm64`，兼容 Go `firstmoduledata`、失效签名表清理、PE `CheckSum` 重算与 `ElectronAsar` 摘要同步) 处理模块
-- `lib/macho-unlock.js`：macOS ARM64 Mach-O 处理模块
-- `lib/elf-unlock.js`：Linux / WSL2 ELF64 (`x86-64` / `arm64`，兼容 PIE `.rela.dyn`) 处理模块、Linux 桌面目录解析与 Remote SSH 引导脚本扩展
-- `lib/desktop-unlock.js`：跨平台桌面端（`Windows 11` / `macOS` / `Linux`）统一分发模块
-- `lib/asar-minimal.js`、`lib/ssh-asar-unlock.js`：可选的 `dist/remote/bootstrapScript.js` 独立重打包与 Windows `Antigravity.exe` 完整性同步工具
-- `lib/cli-unlock.js`、`lib/vscode-unlock.js`：`agy` CLI 与 VSCode 扩展后端跨平台适配模块
-- `scripts/`：各客户端独立 Node.js 脚本入口
-- `windows/`：Windows 11 PowerShell 独立桌面副本构建与全客户端一键解锁脚本
-- `macos/build-unlocked-app.sh`：macOS 独立桌面副本构建与重签脚本
-- `linux/build-unlocked-app.sh`：Linux 独立桌面副本构建与 `.desktop` 启动器生成脚本
-- `python/`：无 Node 环境下的纯 Python 3 脚本与包装入口（`agy-patch.py`、`windows-unlock.py`、`windows-unlock.cmd`、`linux-unlock.py`、`linux-unlock.sh`）
-- `test/region-unlock.test.js`：独立单元测试套件（执行 `npm test`）
+```mermaid
+flowchart TD
+    subgraph S1["1. 客户端入口与原版只读保护"]
+        D["桌面端 (Windows 11 / macOS / Linux)"] -->|"原版只读保护，克隆至独立副本"| LS["副本内 language_server / language_server.exe"]
+        D -.->|"可选 --with-remote-ssh"| ASAR["向副本 app.asar 注入远端自动解锁钩子"]
+        C["agy CLI / VSCode 扩展 / WSL2 & Remote SSH"] -->|"生成原始 SHA-256 备份 (.orig 与 manifest.json)"| BIN["目标 agy / language_server 二进制"]
+    end
+
+    subgraph S2["2. 跨平台容器与 Go 符号表解析"]
+        LS --> PARSE["解析 64 位二进制容器: PE32+ / Mach-O / ELF64"]
+        BIN --> PARSE
+        PARSE --> PCLN["扫描 Go .gopclntab 符号表"]
+        PCLN -->|"兼容 PIE / ASLR: 从 firstmoduledata 反推 runtime.text 基址"| FN["精确定位 checkFreeTierEligibility / ValidateAndOnboardAccount"]
+    end
+
+    subgraph S3["3. 自适应指令特征识别与单点改写"]
+        FN --> SCAN["扫描函数体内 'free-tier' 字符串比较循环 (长度 9 + 字节校验)"]
+        SCAN --> ALLOW["allowedTiers 白名单循环 (直接 break 或提前 return nil)"]
+        SCAN --> INEL["ineligibleTiers 地区限制循环 (命中地区拦截分支体)"]
+        ALLOW -->|"保持原样不动 (若被改动则触发熔断中止)"| GUARD["安全熔断保护"]
+        INEL -->|"x86-64: jne 改写为 nop + jmp  |  ARM64: b.ne 改写为 b"| PATCH["单分支无条件跳过地区限制"]
+    end
+
+    subgraph S4["4. 内存回读校验与平台完整性收尾"]
+        PATCH --> VERIFY["内存二次回读重分析，校验补丁状态与偏移唯一性"]
+        VERIFY -->|"Windows 11 PE32+"| FIN_WIN["清理失效 Authenticode 签名表并重算 PE CheckSum"]
+        VERIFY -->|"macOS ARM64 Mach-O"| FIN_MAC["临时文件原子 mv 刷新 inode 并执行 codesign 重签"]
+        VERIFY -->|"Linux / WSL2 ELF64"| FIN_LIN["适配非特权 userns 沙箱并执行原子替换落盘"]
+        ASAR -.->|"同步 Antigravity.exe 内嵌 ElectronAsar 摘要"| FIN_WIN
+        ASAR -.->|"同步 Info.plist ElectronAsarIntegrity 摘要"| FIN_MAC
+    end
+```

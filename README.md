@@ -273,20 +273,37 @@ Official system package directories (`/opt/Antigravity`, `/opt/antigravity`, `/u
   python3 python/linux-unlock.py restore --binary ~/.antigravity-server/bin/<version>/language_server
   ```
 
-## Directory Structure
+## How It Works
 
-- `unlock.js`: Unified CLI entry point (`status` / `desktop` / `cli` / `vscode` / `pe` / `elf` / `ssh-asar`)
-- `lib/guards.js`: Read-only path guards for official macOS (`/Applications/Antigravity.app`), Windows 11, and Linux (`/opt/Antigravity`, `/usr/share/antigravity`) Desktop install directories, plus backup state directory resolution
-- `lib/binary-utils.js`: Go `.gopclntab` symbol scanner and adaptive `x86-64` / `ARM64` branch pattern analyzers
-- `lib/pe-unlock.js`: Windows 11 PE32+ (`x86-64` / `arm64`) engine with Go `firstmoduledata` resolution, stale Authenticode cleanup, PE `CheckSum` recalculation, and `ElectronAsar` integrity sync
-- `lib/macho-unlock.js`: macOS ARM64 Mach-O engine
-- `lib/elf-unlock.js`: Linux / WSL2 ELF64 (`x86-64` / `arm64`, PIE `.rela.dyn` aware) engine, Linux Desktop directory resolver, and Remote SSH bootstrap decorator
-- `lib/desktop-unlock.js`: Cross-platform Desktop (`Windows 11` / `macOS` / `Linux`) unified dispatcher
-- `lib/asar-minimal.js`, `lib/ssh-asar-unlock.js`: Zero-dependency `dist/remote/bootstrapScript.js` ASAR repackager and Windows `Antigravity.exe` integrity synchronizer
-- `lib/cli-unlock.js`, `lib/vscode-unlock.js`: Cross-platform `agy` CLI and VSCode extension backend adapters
-- `scripts/`: Standalone Node.js CLI entry scripts per client
-- `windows/`: Windows 11 PowerShell Desktop clone builder and all-in-one management scripts
-- `macos/build-unlocked-app.sh`: macOS isolated Desktop bundle builder and code-signing script
-- `linux/build-unlocked-app.sh`: Linux isolated Desktop copy builder and `.desktop` launcher generator
-- `python/`: Pure Python 3 scripts and wrappers for Node-free environments (`agy-patch.py`, `windows-unlock.py`, `windows-unlock.cmd`, `linux-unlock.py`, `linux-unlock.sh`)
-- `test/region-unlock.test.js`: Self-contained unit test suite (`npm test`)
+```mermaid
+flowchart TD
+    subgraph S1["1. Client Surfaces & Read-Only Safety"]
+        D["Desktop App (Windows 11 / macOS / Linux)"] -->|"Read-only clone to isolated copy"| LS["Cloned language_server / language_server.exe"]
+        D -.->|"Optional --with-remote-ssh"| ASAR["Inject hook into dist/remote/bootstrapScript.js"]
+        C["agy CLI / VSCode Extension / WSL2 & Remote SSH"] -->|"SHA-256 backup (.orig & manifest.json)"| BIN["Target agy / language_server binary"]
+    end
+
+    subgraph S2["2. Binary Container & Go Symbol Resolution"]
+        LS --> PARSE["Parse 64-bit Header: PE32+ / Mach-O / ELF64"]
+        BIN --> PARSE
+        PARSE --> PCLN["Scan Go .gopclntab Symbol Table"]
+        PCLN -->|"Resolve PIE / ASLR text base via firstmoduledata"| FN["Locate checkFreeTierEligibility / ValidateAndOnboardAccount"]
+    end
+
+    subgraph S3["3. Adaptive Instruction-Pattern Analysis"]
+        FN --> SCAN["Match 'free-tier' comparison loops (len == 9 & literal check)"]
+        SCAN --> ALLOW["allowedTiers loop (break / early return nil)"]
+        SCAN --> INEL["ineligibleTiers loop (region-block match body)"]
+        ALLOW -->|"Keep 100% untouched (abort if altered)"| GUARD["Fail-Closed Safety Guard"]
+        INEL -->|"x86-64: jne -> nop + jmp  |  ARM64: b.ne -> b"| PATCH["Single-Branch Unconditional Bypass"]
+    end
+
+    subgraph S4["4. Verification & Platform Finalization"]
+        PATCH --> VERIFY["In-memory re-analysis & branch offset verification"]
+        VERIFY -->|"Windows 11 PE32+"| FIN_WIN["Strip stale Authenticode & recalculate PE CheckSum"]
+        VERIFY -->|"macOS ARM64 Mach-O"| FIN_MAC["Atomic mv (refresh inode) & ad-hoc codesign"]
+        VERIFY -->|"Linux / WSL2 ELF64"| FIN_LIN["Configure userns sandbox & atomic file replacement"]
+        ASAR -.->|"Sync ElectronAsar SHA-256"| FIN_WIN
+        ASAR -.->|"Sync Info.plist ElectronAsarIntegrity"| FIN_MAC
+    end
+```

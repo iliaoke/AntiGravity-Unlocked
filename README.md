@@ -280,7 +280,7 @@ flowchart TD
     subgraph S1["1. Client Surfaces and Read-Only Safety"]
         D["Desktop App (Windows 11 / macOS / Linux)"] -->|"Read-only clone to isolated copy"| LS["Cloned language_server / language_server.exe"]
         D -.->|"Optional --with-remote-ssh"| ASAR["Inject hook into dist/remote/bootstrapScript.js"]
-        C["agy CLI / VSCode Extension / WSL2 and Remote SSH"] -->|"SHA-256 backup (.orig & manifest.json)"| BIN["Target agy / language_server binary"]
+        C["agy CLI / VSCode Extension / WSL2 and Remote SSH"] -->|"SHA-256 backup (.orig and manifest.json)"| BIN["Target agy / language_server binary"]
     end
 
     subgraph S2["2. Binary Container and Go Symbol Resolution"]
@@ -299,10 +299,10 @@ flowchart TD
     end
 
     subgraph S4["4. Verification and Platform Finalization"]
-        PATCH --> VERIFY["In-memory re-analysis & branch offset verification"]
-        VERIFY -->|"Windows 11 PE32+"| FIN_WIN["Strip stale Authenticode & recalculate PE CheckSum"]
-        VERIFY -->|"macOS ARM64 Mach-O"| FIN_MAC["Atomic mv (refresh inode) & ad-hoc codesign"]
-        VERIFY -->|"Linux / WSL2 ELF64"| FIN_LIN["Configure userns sandbox & atomic file replacement"]
+        PATCH --> VERIFY["In-memory re-analysis and branch offset verification"]
+        VERIFY -->|"Windows 11 PE32+"| FIN_WIN["Strip stale Authenticode and recalculate PE CheckSum"]
+        VERIFY -->|"macOS ARM64 Mach-O"| FIN_MAC["Atomic mv (refresh inode) and ad-hoc codesign"]
+        VERIFY -->|"Linux / WSL2 ELF64"| FIN_LIN["Configure userns sandbox and atomic file replacement"]
         ASAR -.->|"Sync ElectronAsar SHA-256"| FIN_WIN
         ASAR -.->|"Sync Info.plist ElectronAsarIntegrity"| FIN_MAC
     end

@@ -4,9 +4,14 @@
 const machoUnlock = require('../lib/macho-unlock');
 const peUnlock = require('../lib/pe-unlock');
 const desktopUnlock = require('../lib/desktop-unlock');
+const { tr } = require('../lib/locale');
 
-const USAGE =
-  'Usage: node scripts/desktop-unlock.js <--analyze|--apply> <ClonedApp.app|ClonedAppDir|language_server[.exe]> [--json]';
+function getUsage() {
+  return tr(
+    '用法: node scripts/desktop-unlock.js <--analyze|--apply> <ClonedApp.app|ClonedAppDir|language_server[.exe]> [--json]',
+    'Usage: node scripts/desktop-unlock.js <--analyze|--apply> <ClonedApp.app|ClonedAppDir|language_server[.exe]> [--json]'
+  );
+}
 
 function formatPatchSummary(res) {
   if (typeof res.currentWord === 'number' && typeof res.patchedWord === 'number') {
@@ -34,19 +39,19 @@ function runCli(argv = process.argv.slice(2)) {
     } else if (a === '--json') {
       jsonOut = true;
     } else if (a === '-h' || a === '--help') {
-      console.log(USAGE);
+      console.log(getUsage());
       return 0;
     } else if (!a.startsWith('-') && !target) {
       target = a;
     } else {
-      console.error(`未知参数: ${a}`);
-      console.error(USAGE);
+      console.error(tr(`未知参数: ${a}`, `Unknown option: ${a}`));
+      console.error(getUsage());
       return 2;
     }
   }
 
   if (!mode || !target) {
-    console.error(USAGE);
+    console.error(getUsage());
     return 2;
   }
 
@@ -66,18 +71,27 @@ function runCli(argv = process.argv.slice(2)) {
         );
       } else if (res.alreadyPatched) {
         console.log(
-          `already patched: ${fnShort} (${res.format} ${res.arch}) @ file 0x${res.branchOffset.toString(16)}`
+          tr(
+            `已处于地区解锁状态: ${fnShort} (${res.format} ${res.arch}) @ file 0x${res.branchOffset.toString(16)}`,
+            `already patched: ${fnShort} (${res.format} ${res.arch}) @ file 0x${res.branchOffset.toString(16)}`
+          )
         );
       } else {
         console.log(
-          `找到 ${fnShort} (${res.format} ${res.arch}) @ file offset 0x${res.fnStart.toString(16)} (len 0x${(res.fnEnd - res.fnStart).toString(16)}, allowedTiers=${res.allowedTiersCount})`
+          tr(
+            `找到 ${fnShort} (${res.format} ${res.arch}) @ file offset 0x${res.fnStart.toString(16)} (len 0x${(res.fnEnd - res.fnStart).toString(16)}, allowedTiers=${res.allowedTiersCount})`,
+            `Found ${fnShort} (${res.format} ${res.arch}) @ file offset 0x${res.fnStart.toString(16)} (len 0x${(res.fnEnd - res.fnStart).toString(16)}, allowedTiers=${res.allowedTiersCount})`
+          )
         );
         console.log(
-          `patched: file 0x${res.branchOffset.toString(16)}  ${formatPatchSummary(res)}  target 0x${res.targetOffset.toString(16)}`
+          tr(
+            `已修补: file 0x${res.branchOffset.toString(16)}  ${formatPatchSummary(res)}  target 0x${res.targetOffset.toString(16)}`,
+            `patched: file 0x${res.branchOffset.toString(16)}  ${formatPatchSummary(res)}  target 0x${res.targetOffset.toString(16)}`
+          )
         );
       }
     } else {
-      console.error(res.error || '地区解锁分析失败');
+      console.error(res.error || tr('地区解锁分析失败', 'Region unlock analysis failed'));
     }
     return res.ok ? 0 : 1;
   } catch (err) {

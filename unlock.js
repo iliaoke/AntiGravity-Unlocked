@@ -31,14 +31,19 @@ const peUnlock = require('./lib/pe-unlock');
 const desktopUnlock = require('./lib/desktop-unlock');
 const sshAsarUnlock = require('./lib/ssh-asar-unlock');
 const { getUnlockStateDir } = require('./lib/guards');
+const { isChineseLocale, tr } = require('./lib/locale');
 const unlockManager = require('./lib/unlock-manager');
 
 const { DEFAULT_CLONED_MAC_APP, discoverLinuxHubServers } = unlockManager;
 
+function usagePrefix() {
+  return tr('用法:', 'Usage:');
+}
+
 function readRequiredOptionValue(argv, idx, flagName) {
   const val = argv[idx + 1];
   if (!val || val.startsWith('--')) {
-    throw new Error(`选项 ${flagName} 需要提供参数值`);
+    throw new Error(tr(`选项 ${flagName} 需要提供参数值`, `Option ${flagName} requires a value`));
   }
   return val;
 }
@@ -102,7 +107,7 @@ function parseTargetFilterFlags(argv, extraFlags = {}) {
       opts.outPath = readRequiredOptionValue(argv, i, '--out');
       i++;
     } else {
-      throw new Error(`未知参数: ${a}`);
+      throw new Error(tr(`未知参数: ${a}`, `Unknown option: ${a}`));
     }
   }
 
@@ -111,21 +116,18 @@ function parseTargetFilterFlags(argv, extraFlags = {}) {
 }
 
 function runStatus(argv) {
+  const usage = `${usagePrefix()} node unlock.js status [--binary <path>] [--glob <pattern>] [--no-cli] [--no-vscode] [--no-desktop] [--no-hub] [--strict] [--json]`;
   let opts;
   try {
     opts = parseTargetFilterFlags(argv, { allowStrict: true });
   } catch (err) {
     console.error(err.message);
-    console.error(
-      'Usage: node unlock.js status [--binary <path>] [--glob <pattern>] [--no-cli] [--no-vscode] [--no-desktop] [--no-hub] [--strict] [--json]'
-    );
+    console.error(usage);
     return 2;
   }
 
   if (opts.help) {
-    console.log(
-      'Usage: node unlock.js status [--binary <path>] [--glob <pattern>] [--no-cli] [--no-vscode] [--no-desktop] [--no-hub] [--strict] [--json]'
-    );
+    console.log(usage);
     return 0;
   }
 
@@ -136,7 +138,12 @@ function runStatus(argv) {
     } else if (!opts.quiet) {
       console.log(`antigravity-unlock v${unlockManager.TOOL_VERSION}  state=${inspected.stateDir}`);
       if (inspected.targets.length === 0) {
-        console.log('未发现匹配的客户端二进制目标；可通过 --binary 或 --glob 指定路径。');
+        console.log(
+          tr(
+            '未发现匹配的客户端二进制目标；可通过 --binary 或 --glob 指定路径。',
+            'No matching client binary targets found; use --binary or --glob to specify paths.'
+          )
+        );
       }
       for (const entry of inspected.targets) {
         const meta = `${entry.format || '?'} ${entry.arch || '?'}`;
@@ -152,7 +159,7 @@ function runStatus(argv) {
         }
         console.log(line);
         if (entry.error && status !== 'unpatched' && status !== 'patched') {
-          console.log(`  reason: ${entry.error}`);
+          console.log(tr(`  原因: ${entry.error}`, `  reason: ${entry.error}`));
         }
       }
     }
@@ -207,11 +214,18 @@ function runStatus(argv) {
 
   const fmtPidSuffix = (p) => {
     const pids = p && report.runningPids[p];
-    return pids && pids.length > 0 ? ` [running PID: ${pids.join(',')}]` : '';
+    return pids && pids.length > 0
+      ? tr(` [运行中 PID: ${pids.join(',')}]`, ` [running PID: ${pids.join(',')}]`)
+      : '';
   };
 
   if (!opts.quiet) {
-    console.log(`=== Antigravity Region Unlock Status (${report.platform} / ${report.arch}) ===`);
+    console.log(
+      tr(
+        `=== Antigravity 地区解锁状态 (${report.platform} / ${report.arch}) ===`,
+        `=== Antigravity Region Unlock Status (${report.platform} / ${report.arch}) ===`
+      )
+    );
     console.log(
       `[agy CLI]       ${
         report.cli.found
@@ -265,6 +279,7 @@ function runStatus(argv) {
 }
 
 function runPatchCli(argv) {
+  const usage = `${usagePrefix()} node unlock.js patch [--dry-run] [--binary <path>] [--glob <pattern>] [--no-cli] [--no-vscode] [--no-desktop] [--no-hub] [--out <path>] [--quiet] [--json]`;
   let opts;
   try {
     opts = parseTargetFilterFlags(argv, {
@@ -274,16 +289,12 @@ function runPatchCli(argv) {
     });
   } catch (err) {
     console.error(err.message);
-    console.error(
-      'Usage: node unlock.js patch [--dry-run] [--binary <path>] [--glob <pattern>] [--no-cli] [--no-vscode] [--no-desktop] [--no-hub] [--out <path>] [--quiet] [--json]'
-    );
+    console.error(usage);
     return 2;
   }
 
   if (opts.help) {
-    console.log(
-      'Usage: node unlock.js patch [--dry-run] [--binary <path>] [--glob <pattern>] [--no-cli] [--no-vscode] [--no-desktop] [--no-hub] [--out <path>] [--quiet] [--json]'
-    );
+    console.log(usage);
     return 0;
   }
 
@@ -301,7 +312,12 @@ function runPatchCli(argv) {
   }
 
   if (res.results.length === 0 && !quiet) {
-    console.log('未发现可处理的客户端二进制目标（可通过 --binary 或 --glob 指定路径）。');
+    console.log(
+      tr(
+        '未发现可处理的客户端二进制目标（可通过 --binary 或 --glob 指定路径）。',
+        'No client binary targets found to patch (use --binary or --glob to specify paths).'
+      )
+    );
   }
 
   for (const r of res.results) {
@@ -315,20 +331,35 @@ function runPatchCli(argv) {
       }
     } else if (!r.changed) {
       if (!quiet) {
-        console.log(`[skip]    ${r.path} 已处于地区解锁状态`);
+        console.log(
+          tr(
+            `[skip]    ${r.path} 已处于地区解锁状态`,
+            `[skip]    ${r.path} is already region-unlocked`
+          )
+        );
       }
     } else if (!quiet) {
       if (r.outputPath) {
         console.log(`[patched] ${r.path} -> ${r.outputPath}`);
       } else {
-        console.log(`[patched] ${r.path}  backup=${r.backup}`);
+        console.log(
+          tr(
+            `[patched] ${r.path}  备份=${r.backup}`,
+            `[patched] ${r.path}  backup=${r.backup}`
+          )
+        );
       }
     }
   }
 
   const pidEntries = Object.entries(res.runningPids || {});
   if (pidEntries.length > 0 && !quiet) {
-    console.log('\n提示: 以下目标仍在运行旧进程，重启 agy / VSCode / 重连 SSH 或 WSL2 后补丁生效：');
+    console.log(
+      tr(
+        '\n提示: 以下目标仍在运行旧进程，重启 agy / VSCode / 重连 SSH 或 WSL2 后补丁生效：',
+        '\nNote: The following targets still have running processes; restart agy / VSCode or reconnect SSH / WSL2 to apply:'
+      )
+    );
     for (const [real, pids] of pidEntries) {
       console.log(`  PID ${pids.join(',')}  ${real}`);
     }
@@ -338,17 +369,18 @@ function runPatchCli(argv) {
 }
 
 function runRestoreCli(argv) {
+  const usage = `${usagePrefix()} node unlock.js restore [--binary <path>] [--force] [--quiet] [--json]`;
   let opts;
   try {
     opts = parseTargetFilterFlags(argv, { allowForce: true });
   } catch (err) {
     console.error(err.message);
-    console.error('Usage: node unlock.js restore [--binary <path>] [--force] [--quiet] [--json]');
+    console.error(usage);
     return 2;
   }
 
   if (opts.help) {
-    console.log('Usage: node unlock.js restore [--binary <path>] [--force] [--quiet] [--json]');
+    console.log(usage);
     return 0;
   }
 
@@ -361,7 +393,9 @@ function runRestoreCli(argv) {
   }
 
   if (res.results.length === 0) {
-    if (!quiet) console.log(res.error || '没有可还原的备份记录。');
+    if (!quiet) {
+      console.log(res.error || tr('没有可还原的备份记录。', 'No backup records available to restore.'));
+    }
     return 1;
   }
 
@@ -417,20 +451,20 @@ function runBuildDesktopCli(argv) {
       } else if (a === '-h' || a === '--help') {
         opts.help = true;
       } else {
-        throw new Error(`未知参数: ${a}`);
+        throw new Error(tr(`未知参数: ${a}`, `Unknown option: ${a}`));
       }
     }
   } catch (err) {
     console.error(err.message);
     console.error(
-      'Usage: node unlock.js build-desktop [--from <dir>] [--app <dir>] [--with-remote-ssh] [--create-shortcut] [--sign-identity <id>] [--stage-only] [--no-overwrite] [--json]'
+      `${usagePrefix()} node unlock.js build-desktop [--from <dir>] [--app <dir>] [--with-remote-ssh] [--create-shortcut] [--sign-identity <id>] [--stage-only] [--no-overwrite] [--json]`
     );
     return 2;
   }
 
   if (opts.help) {
     console.log(
-      'Usage: node unlock.js build-desktop [--from <dir>] [--app <dir>] [--with-remote-ssh] [--create-shortcut] [--sign-identity <id>] [--stage-only] [--no-overwrite] [--json]'
+      `${usagePrefix()} node unlock.js build-desktop [--from <dir>] [--app <dir>] [--with-remote-ssh] [--create-shortcut] [--sign-identity <id>] [--stage-only] [--no-overwrite] [--json]`
     );
     return 0;
   }
@@ -441,13 +475,28 @@ function runBuildDesktopCli(argv) {
       console.log(JSON.stringify(res, null, 2));
     } else {
       console.log(`[built]   ${res.app_dir}`);
-      console.log(`  source (read-only): ${res.source_dir}`);
-      console.log(`  patched LS:         ${res.language_server} (${res.format} ${res.arch})`);
+      console.log(
+        tr(
+          `  只读源目录:         ${res.source_dir}`,
+          `  source (read-only): ${res.source_dir}`
+        )
+      );
+      console.log(
+        tr(
+          `  已修补服务二进制:   ${res.language_server} (${res.format} ${res.arch})`,
+          `  patched LS:         ${res.language_server} (${res.format} ${res.arch})`
+        )
+      );
       if (res.asar_header_sha256) {
         console.log(`  app.asar SHA-256:   ${res.asar_header_sha256}`);
       }
       if (res.desktop_entry) {
-        console.log(`  shortcut:           ${res.desktop_entry}`);
+        console.log(
+          tr(
+            `  桌面快捷方式:       ${res.desktop_entry}`,
+            `  shortcut:           ${res.desktop_entry}`
+          )
+        );
       }
     }
     return 0;
@@ -462,6 +511,7 @@ function runBuildDesktopCli(argv) {
 }
 
 function runLocateCli(argv) {
+  const usage = `${usagePrefix()} node unlock.js locate [<binary>|--cli|--vscode] [--binary <path>] [--json]`;
   let target = null;
   let useCli = false;
   let useVscode = false;
@@ -480,22 +530,22 @@ function runLocateCli(argv) {
       } else if (a === '--json') {
         jsonOut = true;
       } else if (a === '-h' || a === '--help') {
-        console.log('Usage: node unlock.js locate [<binary>|--cli|--vscode] [--binary <path>] [--json]');
+        console.log(usage);
         return 0;
       } else if (!a.startsWith('-') && !target) {
         target = a;
       } else {
-        throw new Error(`未知参数: ${a}`);
+        throw new Error(tr(`未知参数: ${a}`, `Unknown option: ${a}`));
       }
     }
   } catch (err) {
     console.error(err.message);
-    console.error('Usage: node unlock.js locate [<binary>|--cli|--vscode] [--binary <path>] [--json]');
+    console.error(usage);
     return 2;
   }
 
   if (target && useVscode) {
-    console.error('不能同时指定 --binary 与 --vscode');
+    console.error(tr('不能同时指定 --binary 与 --vscode', 'Cannot specify both --binary and --vscode'));
     return 2;
   }
 
@@ -507,14 +557,19 @@ function runLocateCli(argv) {
       const det = cliScript.detectAgyCliBinary();
       resolvedTarget = det.found ? det.realPath : null;
       if (!resolvedTarget && useCli) {
-        console.error('未检测到本机 agy CLI 二进制');
+        console.error(tr('未检测到本机 agy CLI 二进制', 'Local agy CLI binary not detected'));
         return 1;
       }
     }
   }
 
   if (!resolvedTarget) {
-    console.error('未检测到默认 agy CLI 二进制，请通过 --binary <path> 或 --vscode 指定目标');
+    console.error(
+      tr(
+        '未检测到默认 agy CLI 二进制，请通过 --binary <path> 或 --vscode 指定目标',
+        'Default agy CLI binary not detected; specify a target via --binary <path> or --vscode'
+      )
+    );
     return 1;
   }
 
@@ -551,6 +606,7 @@ function runLocateCli(argv) {
 }
 
 function runPeCli(argv) {
+  const usage = `${usagePrefix()} node unlock.js pe <--analyze|--apply> <pe_binary.exe> [--json]`;
   let mode = null;
   let target = null;
   let jsonOut = false;
@@ -565,17 +621,17 @@ function runPeCli(argv) {
     } else if (a === '--json') {
       jsonOut = true;
     } else if (a === '-h' || a === '--help') {
-      console.log('Usage: node unlock.js pe <--analyze|--apply> <pe_binary.exe> [--json]');
+      console.log(usage);
       return 0;
     } else if (!a.startsWith('-') && !target) {
       target = a;
     } else {
-      console.error(`未知参数: ${a}`);
+      console.error(tr(`未知参数: ${a}`, `Unknown option: ${a}`));
       return 2;
     }
   }
   if (!mode || !target) {
-    console.error('Usage: node unlock.js pe <--analyze|--apply> <pe_binary.exe> [--json]');
+    console.error(usage);
     return 2;
   }
   try {
@@ -584,7 +640,7 @@ function runPeCli(argv) {
     if (jsonOut) {
       console.log(JSON.stringify(res, null, 2));
     } else if (!res.ok) {
-      console.error(res.error || res.region?.error || 'Windows PE 地区解锁失败');
+      console.error(res.error || res.region?.error || tr('Windows PE 地区解锁失败', 'Windows PE region unlock failed'));
     } else if (mode === 'analyze') {
       console.log(
         `[${res.status}] ${res.targetPath} (PE ${res.arch}, branchOffset=0x${res.branchOffset.toString(16)})`
@@ -592,8 +648,11 @@ function runPeCli(argv) {
     } else {
       console.log(
         res.modified
-          ? `patched: ${res.targetPath} (PE ${res.arch} @ 0x${res.branchOffset.toString(16)})`
-          : `already patched: ${res.targetPath}`
+          ? tr(
+              `已修补: ${res.targetPath} (PE ${res.arch} @ 0x${res.branchOffset.toString(16)})`,
+              `patched: ${res.targetPath} (PE ${res.arch} @ 0x${res.branchOffset.toString(16)})`
+            )
+          : tr(`已处于地区解锁状态: ${res.targetPath}`, `already patched: ${res.targetPath}`)
       );
     }
     return res.ok ? 0 : 1;
@@ -604,6 +663,7 @@ function runPeCli(argv) {
 }
 
 function runElfCli(argv) {
+  const usage = `${usagePrefix()} node unlock.js elf <--analyze|--apply> <elf_binary> [--json]`;
   let mode = null;
   let target = null;
   let jsonOut = false;
@@ -618,17 +678,17 @@ function runElfCli(argv) {
     } else if (a === '--json') {
       jsonOut = true;
     } else if (a === '-h' || a === '--help') {
-      console.log('Usage: node unlock.js elf <--analyze|--apply> <elf_binary> [--json]');
+      console.log(usage);
       return 0;
     } else if (!a.startsWith('-') && !target) {
       target = a;
     } else {
-      console.error(`未知参数: ${a}`);
+      console.error(tr(`未知参数: ${a}`, `Unknown option: ${a}`));
       return 2;
     }
   }
   if (!mode || !target) {
-    console.error('Usage: node unlock.js elf <--analyze|--apply> <elf_binary> [--json]');
+    console.error(usage);
     return 2;
   }
   try {
@@ -637,7 +697,7 @@ function runElfCli(argv) {
     if (jsonOut) {
       console.log(JSON.stringify(res, null, 2));
     } else if (!res.ok) {
-      console.error(res.error || res.region?.error || 'ELF 地区解锁失败');
+      console.error(res.error || res.region?.error || tr('ELF 地区解锁失败', 'ELF region unlock failed'));
     } else if (mode === 'analyze') {
       console.log(
         `[${res.status}] ${res.targetPath} (ELF64 ${res.arch}, branchOffset=0x${res.branchOffset.toString(16)})`
@@ -645,8 +705,11 @@ function runElfCli(argv) {
     } else {
       console.log(
         res.modified
-          ? `patched: ${res.targetPath} (ELF64 ${res.region.arch} @ 0x${res.region.branchOffset.toString(16)})`
-          : `already patched: ${res.targetPath}`
+          ? tr(
+              `已修补: ${res.targetPath} (ELF64 ${res.region.arch} @ 0x${res.region.branchOffset.toString(16)})`,
+              `patched: ${res.targetPath} (ELF64 ${res.region.arch} @ 0x${res.region.branchOffset.toString(16)})`
+            )
+          : tr(`已处于地区解锁状态: ${res.targetPath}`, `already patched: ${res.targetPath}`)
       );
     }
     return res.ok ? 0 : 1;
@@ -657,6 +720,7 @@ function runElfCli(argv) {
 }
 
 function runMachoCli(argv) {
+  const usage = `${usagePrefix()} node unlock.js macho <--analyze|--apply> <macho_binary|.app> [--json]`;
   let mode = null;
   let target = null;
   let jsonOut = false;
@@ -671,17 +735,17 @@ function runMachoCli(argv) {
     } else if (a === '--json') {
       jsonOut = true;
     } else if (a === '-h' || a === '--help') {
-      console.log('Usage: node unlock.js macho <--analyze|--apply> <macho_binary|.app> [--json]');
+      console.log(usage);
       return 0;
     } else if (!a.startsWith('-') && !target) {
       target = a;
     } else {
-      console.error(`未知参数: ${a}`);
+      console.error(tr(`未知参数: ${a}`, `Unknown option: ${a}`));
       return 2;
     }
   }
   if (!mode || !target) {
-    console.error('Usage: node unlock.js macho <--analyze|--apply> <macho_binary|.app> [--json]');
+    console.error(usage);
     return 2;
   }
   try {
@@ -690,7 +754,7 @@ function runMachoCli(argv) {
     if (jsonOut) {
       console.log(JSON.stringify(res, null, 2));
     } else if (!res.ok) {
-      console.error(res.error || 'Mach-O 地区解锁失败');
+      console.error(res.error || tr('Mach-O 地区解锁失败', 'Mach-O region unlock failed'));
     } else if (mode === 'analyze') {
       console.log(
         `[${res.status}] ${res.targetPath} (Mach-O ${res.arch}, branchOffset=0x${res.branchOffset.toString(16)})`
@@ -698,8 +762,11 @@ function runMachoCli(argv) {
     } else {
       console.log(
         res.alreadyPatched
-          ? `already patched: ${res.targetPath}`
-          : `patched: ${res.targetPath} (Mach-O ${res.arch} @ 0x${res.branchOffset.toString(16)})`
+          ? tr(`已处于地区解锁状态: ${res.targetPath}`, `already patched: ${res.targetPath}`)
+          : tr(
+              `已修补: ${res.targetPath} (Mach-O ${res.arch} @ 0x${res.branchOffset.toString(16)})`,
+              `patched: ${res.targetPath} (Mach-O ${res.arch} @ 0x${res.branchOffset.toString(16)})`
+            )
       );
     }
     return res.ok ? 0 : 1;
@@ -715,8 +782,7 @@ function runSshAsarCli(argv) {
   let exePath = null;
   let plistPath = null;
   let jsonOut = false;
-  const usageStr =
-    'Usage: node unlock.js ssh-asar --src-asar <src_app.asar> [--dest-asar <dest_app.asar>] [--exe <ClonedAntigravity.exe>] [--plist <Contents/Info.plist>] [--json]';
+  const usageStr = `${usagePrefix()} node unlock.js ssh-asar --src-asar <src_app.asar> [--dest-asar <dest_app.asar>] [--exe <ClonedAntigravity.exe>] [--plist <Contents/Info.plist>] [--json]`;
   try {
     for (let i = 0; i < argv.length; i++) {
       const a = argv[i];
@@ -738,7 +804,7 @@ function runSshAsarCli(argv) {
         console.log(usageStr);
         return 0;
       } else {
-        throw new Error(`未知参数: ${a}`);
+        throw new Error(tr(`未知参数: ${a}`, `Unknown option: ${a}`));
       }
     }
   } catch (err) {
@@ -781,7 +847,7 @@ function parseIntervalCliArgs(argv, usage) {
       const raw = readRequiredOptionValue(argv, i, '--interval-minutes');
       const n = Number.parseInt(raw, 10);
       if (!Number.isFinite(n) || n < 1) {
-        throw new Error('--interval-minutes 必须为大于等于 1 的整数');
+        throw new Error(tr('--interval-minutes 必须为大于等于 1 的整数', '--interval-minutes must be an integer >= 1'));
       }
       intervalMinutes = n;
       i++;
@@ -790,7 +856,7 @@ function parseIntervalCliArgs(argv, usage) {
     } else if (a === '-h' || a === '--help') {
       help = true;
     } else {
-      throw new Error(`未知参数: ${a}\n${usage}`);
+      throw new Error(`${tr(`未知参数: ${a}`, `Unknown option: ${a}`)}\n${usage}`);
     }
   }
   return { intervalMinutes, jsonOut, help };
@@ -799,13 +865,13 @@ function parseIntervalCliArgs(argv, usage) {
 function runLinuxTimerCli(sub, argv) {
   const usage =
     sub === 'install-timer'
-      ? 'Usage: node unlock.js install-timer [--interval-minutes <N>] [--json]'
-      : `Usage: node unlock.js ${sub} [--json]`;
+      ? `${usagePrefix()} node unlock.js install-timer [--interval-minutes <N>] [--json]`
+      : `${usagePrefix()} node unlock.js ${sub} [--json]`;
   let parsed;
   try {
     parsed = parseIntervalCliArgs(argv, usage);
     if (sub !== 'install-timer' && argv.includes('--interval-minutes')) {
-      throw new Error(`未知参数: --interval-minutes\n${usage}`);
+      throw new Error(`${tr('未知参数: --interval-minutes', 'Unknown option: --interval-minutes')}\n${usage}`);
     }
   } catch (err) {
     console.error(err.message);
@@ -822,13 +888,33 @@ function runLinuxTimerCli(sub, argv) {
       if (parsed.jsonOut) {
         console.log(JSON.stringify(res, null, 2));
       } else if (!res.ok) {
-        console.error(`已写入 ${res.servicePath} 和 ${res.timerPath}`);
-        console.error('但 systemctl --user 启用失败（当前会话可能没有 systemd 用户总线）：');
+        console.error(
+          tr(
+            `已写入 ${res.servicePath} 和 ${res.timerPath}`,
+            `Wrote ${res.servicePath} and ${res.timerPath}`
+          )
+        );
+        console.error(
+          tr(
+            '但 systemctl --user 启用失败（当前会话可能没有 systemd 用户总线）：',
+            'However, systemctl --user failed to enable the timer (user systemd bus may be unavailable):'
+          )
+        );
         console.error(`  ${res.systemctlError}`);
-        console.error(`可手动启用: systemctl --user daemon-reload && systemctl --user enable --now ${unlockManager.SYSTEMD_SERVICE_NAME}.timer`);
-        console.error(`或改用 cron: ${res.cronFallback}`);
+        console.error(
+          tr(
+            `可手动启用: systemctl --user daemon-reload && systemctl --user enable --now ${unlockManager.SYSTEMD_SERVICE_NAME}.timer`,
+            `Enable manually: systemctl --user daemon-reload && systemctl --user enable --now ${unlockManager.SYSTEMD_SERVICE_NAME}.timer`
+          )
+        );
+        console.error(tr(`或改用 cron: ${res.cronFallback}`, `Or use cron instead: ${res.cronFallback}`));
       } else {
-        console.log(`已启用 ${unlockManager.SYSTEMD_SERVICE_NAME}.timer（每 ${res.intervalMinutes} 分钟自动巡检一次）`);
+        console.log(
+          tr(
+            `已启用 ${unlockManager.SYSTEMD_SERVICE_NAME}.timer（每 ${res.intervalMinutes} 分钟自动巡检一次）`,
+            `Enabled ${unlockManager.SYSTEMD_SERVICE_NAME}.timer (auto-check every ${res.intervalMinutes} minutes)`
+          )
+        );
         console.log(`  service: ${res.servicePath}`);
         console.log(`  timer:   ${res.timerPath}`);
       }
@@ -840,9 +926,9 @@ function runLinuxTimerCli(sub, argv) {
       if (parsed.jsonOut) {
         console.log(JSON.stringify(res, null, 2));
       } else if (res.removed.length > 0) {
-        console.log(`已移除: ${res.removed.join(', ')}`);
+        console.log(tr(`已移除: ${res.removed.join(', ')}`, `Removed: ${res.removed.join(', ')}`));
       } else {
-        console.log('没有已安装的 systemd 用户定时器。');
+        console.log(tr('没有已安装的 systemd 用户定时器。', 'No systemd user timer is installed.'));
       }
       return 0;
     }
@@ -851,8 +937,16 @@ function runLinuxTimerCli(sub, argv) {
     if (parsed.jsonOut) {
       console.log(JSON.stringify(res, null, 2));
     } else {
-      console.log(`service: ${res.servicePath} ${res.serviceExists ? '(exists)' : '(missing)'}`);
-      console.log(`timer:   ${res.timerPath} ${res.timerExists ? '(exists)' : '(missing)'}`);
+      console.log(
+        `service: ${res.servicePath} ${
+          res.serviceExists ? tr('(已存在)', '(exists)') : tr('(缺失)', '(missing)')
+        }`
+      );
+      console.log(
+        `timer:   ${res.timerPath} ${
+          res.timerExists ? tr('(已存在)', '(exists)') : tr('(缺失)', '(missing)')
+        }`
+      );
       if (res.stdout) console.log(res.stdout);
       else if (res.stderr) console.error(res.stderr);
     }
@@ -866,13 +960,13 @@ function runLinuxTimerCli(sub, argv) {
 function runWindowsTaskCli(sub, argv) {
   const usage =
     sub === 'install-task'
-      ? 'Usage: node unlock.js install-task [--interval-minutes <N>] [--json]'
-      : `Usage: node unlock.js ${sub} [--json]`;
+      ? `${usagePrefix()} node unlock.js install-task [--interval-minutes <N>] [--json]`
+      : `${usagePrefix()} node unlock.js ${sub} [--json]`;
   let parsed;
   try {
     parsed = parseIntervalCliArgs(argv, usage);
     if (sub !== 'install-task' && argv.includes('--interval-minutes')) {
-      throw new Error(`未知参数: --interval-minutes\n${usage}`);
+      throw new Error(`${tr('未知参数: --interval-minutes', 'Unknown option: --interval-minutes')}\n${usage}`);
     }
   } catch (err) {
     console.error(err.message);
@@ -891,7 +985,12 @@ function runWindowsTaskCli(sub, argv) {
       } else if (!res.ok) {
         console.error(res.error);
       } else {
-        console.log(`已注册 Windows 计划任务 ${res.taskName}（每 ${res.intervalMinutes} 分钟静默巡检一次）`);
+        console.log(
+          tr(
+            `已注册 Windows 计划任务 ${res.taskName}（每 ${res.intervalMinutes} 分钟静默巡检一次）`,
+            `Registered Windows Scheduled Task ${res.taskName} (silent auto-check every ${res.intervalMinutes} minutes)`
+          )
+        );
       }
       return res.ok ? 0 : 1;
     }
@@ -903,7 +1002,12 @@ function runWindowsTaskCli(sub, argv) {
       } else if (!res.ok) {
         console.error(res.error);
       } else {
-        console.log(`已移除 Windows 计划任务 ${res.taskName}`);
+        console.log(
+          tr(
+            `已移除 Windows 计划任务 ${res.taskName}`,
+            `Removed Windows Scheduled Task ${res.taskName}`
+          )
+        );
       }
       return res.ok ? 0 : 1;
     }
@@ -924,9 +1028,10 @@ function runWindowsTaskCli(sub, argv) {
 }
 
 function printHelp() {
-  console.log(`Antigravity Standalone Multi-Client Region Unlocker v${unlockManager.TOOL_VERSION} (Pure Node.js, Zero Dependencies)
+  if (isChineseLocale()) {
+    console.log(`Antigravity 多客户端独立地区解锁工具 v${unlockManager.TOOL_VERSION}（纯 Node.js 零外部依赖）
 
-Commands:
+子命令:
   node unlock.js status [--binary <path>] [--glob <pattern>] [--no-cli] [--no-vscode] [--no-desktop] [--no-hub] [--json]
       只读检测本机各客户端（agy CLI / VSCode 扩展 / 桌面克隆版 / Linux & WSL2 Hub）解锁状态与运行 PID
 
@@ -963,6 +1068,48 @@ Commands:
   node unlock.js install-task [--interval-minutes <N>] | uninstall-task | task-status
       Windows 11: 注册、移除或查看 Windows 计划任务自动巡检
 `);
+    return;
+  }
+
+  console.log(`Antigravity Standalone Multi-Client Region Unlocker v${unlockManager.TOOL_VERSION} (Pure Node.js, Zero Dependencies)
+
+Commands:
+  node unlock.js status [--binary <path>] [--glob <pattern>] [--no-cli] [--no-vscode] [--no-desktop] [--no-hub] [--json]
+      Read-only check of unlock status and running PIDs across agy CLI, VSCode Extension, Cloned Desktop, and Linux/WSL2 Hub
+
+  node unlock.js patch [--dry-run] [--binary <path>] [--glob <pattern>] [--no-cli] [--no-vscode] [--no-desktop] [--no-hub] [--out <path>] [--quiet] [--json]
+      Back up (recorded in manifest.json) and patch all discovered or specified client binaries
+
+  node unlock.js restore [--binary <path>] [--force] [--quiet] [--json]
+      Verify SHA-256 against manifest.json backups and atomically restore all or specified binaries
+
+  node unlock.js build-desktop [--from <dir>] [--app <dir>] [--with-remote-ssh] [--create-shortcut] [--sign-identity <id>] [--stage-only] [--no-overwrite] [--json]
+      Clone official Windows 11 / macOS / Linux Desktop app read-only and build an isolated region-unlocked copy
+
+  node unlock.js desktop <--analyze|--apply> <ClonedApp|language_server[.exe]> [--json]
+      Analyze or patch an existing cloned Desktop directory (.app / Windows / Linux) or language_server[.exe]
+
+  node unlock.js cli [--analyze|--apply] [--binary <path>] [--strict] [--json]
+      Analyze or patch local agy CLI (supports Windows PE32+, macOS Mach-O / Homebrew wrapper, Linux ELF64)
+
+  node unlock.js vscode [--analyze|--apply] [--binary <path>] [--json]
+      Analyze or patch Google Antigravity VSCode Extension backend (~/.gemini/bin/agy or %USERPROFILE%\\.gemini\\bin\\agy.exe)
+
+  node unlock.js pe | elf | macho <--analyze|--apply> <binary_path> [--json]
+      Directly analyze or patch any Windows PE32+, Linux ELF64, or macOS Mach-O binary
+
+  node unlock.js locate [<binary>|--cli|--vscode] [--binary <path>] [--json]
+      Read-only locate and print Go .gopclntab region-check symbol addresses and branch offsets
+
+  node unlock.js ssh-asar --src-asar <src> [--dest-asar <dest>] [--exe <Antigravity.exe>] [--plist <Info.plist>] [--json]
+      Inject pure Node.js Remote SSH Linux auto-unlock hook into cloned app.asar and sync integrity digests
+
+  node unlock.js install-timer [--interval-minutes <N>] | uninstall-timer | timer-status
+      Linux / WSL2: install, remove, or check systemd user auto-repair timer
+
+  node unlock.js install-task [--interval-minutes <N>] | uninstall-task | task-status
+      Windows 11: register, remove, or check Windows Scheduled Task auto-repair
+`);
 }
 
 function main(argv = process.argv.slice(2)) {
@@ -995,7 +1142,7 @@ function main(argv = process.argv.slice(2)) {
     return runWindowsTaskCli(sub, rest);
   }
 
-  console.error(`未知子命令: ${sub}`);
+  console.error(tr(`未知子命令: ${sub}`, `Unknown subcommand: ${sub}`));
   printHelp();
   return 2;
 }

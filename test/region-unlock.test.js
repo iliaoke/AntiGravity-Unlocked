@@ -8,6 +8,7 @@ const path = require('path');
 const { spawnSync } = require('child_process');
 
 const ROOT = path.resolve(__dirname, '..');
+const locale = require('../lib/locale');
 const guards = require('../lib/guards');
 const manifest = require('../lib/manifest');
 const machoUnlock = require('../lib/macho-unlock');
@@ -995,7 +996,7 @@ test('regression audit: Windows PowerShell 5.1 BOM/CRLF safety, CLI flag validat
       const r = spawnSync(process.execPath, [path.join(ROOT, 'unlock.js'), ...badArgs], { encoding: 'utf8' });
       assert.equal(r.status, 2, `Expected exit 2 for args ${JSON.stringify(badArgs)}, got ${r.status}`);
     }
-    assert.throws(() => sshAsarUnlock.injectRemoteSshRegionIntoAsar({}), /源 ASAR/);
+    assert.throws(() => sshAsarUnlock.injectRemoteSshRegionIntoAsar({}), /源 ASAR|source ASAR/i);
 
     // 3. 32-bit PE32 (magic 0x10b) binary is cleanly rejected
     const pe32Buf = Buffer.alloc(0x200, 0);
@@ -1419,6 +1420,214 @@ agy_main; exit $?
     const badX64Res = peUnlock.analyzePeRegionUnlock(corruptedX64);
     assert.equal(badX64Res.ok, false);
     assert.equal(badX64Res.status, 'corrupted_allowed_tiers');
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('system locale auto-detection switches terminal logs cleanly between Chinese (zh) and English (en) across Node.js CLI and platform scripts', () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ag-locale-test-'));
+  try {
+    // 1. Unit verification of parseLocaleTag & detectSystemLang priority order
+    assert.equal(locale.parseLocaleTag('zh_CN.UTF-8'), 'zh');
+    assert.equal(locale.parseLocaleTag('zh-Hans-CN'), 'zh');
+    assert.equal(locale.parseLocaleTag('zh_TW.Big5'), 'zh');
+    assert.equal(locale.parseLocaleTag('zh_CN:en_US'), 'zh');
+    assert.equal(locale.parseLocaleTag('en_US:zh_CN'), 'en');
+    assert.equal(locale.parseLocaleTag('en_US.UTF-8'), 'en');
+    assert.equal(locale.parseLocaleTag('C'), 'en');
+    assert.equal(locale.parseLocaleTag('C.UTF-8'), 'en');
+    assert.equal(locale.parseLocaleTag('POSIX'), 'en');
+    assert.equal(locale.parseLocaleTag(''), null);
+
+    assert.equal(locale.detectSystemLang({ env: { LC_ALL: 'en_US.UTF-8', LANG: 'zh_CN.UTF-8' } }), 'en');
+    assert.equal(locale.detectSystemLang({ env: { LC_ALL: 'zh_CN.UTF-8', LANG: 'en_US.UTF-8' } }), 'zh');
+    assert.equal(locale.detectSystemLang({ env: { AG_LANG: 'en', LC_ALL: 'zh_CN.UTF-8' } }), 'en');
+    assert.equal(locale.detectSystemLang({ env: {}, intlLocale: 'zh-CN' }), 'zh');
+    assert.equal(locale.detectSystemLang({ env: {}, intlLocale: 'en-US' }), 'en');
+
+    // 2. End-to-end terminal process output check (unlock.js help, status, patch, skip, restore, errors)
+    const homeDir = path.join(tmp, 'home');
+    const localAppData = path.join(homeDir, 'AppData', 'Local');
+    const stateDir = path.join(tmp, 'state');
+    const fxPe = buildPe64Fixture({ arch: 'x86-64' });
+    const binEn = path.join(tmp, 'agy_en.exe');
+    const binZh = path.join(tmp, 'agy_zh.exe');
+    fs.writeFileSync(binEn, fxPe.buf);
+    fs.writeFileSync(binZh, fxPe.buf);
+
+    const baseEnv = {
+      ...process.env,
+      HOME: homeDir,
+      LOCALAPPDATA: localAppData,
+      AG_REGION_UNLOCK_STATE_DIR: stateDir,
+    };
+    delete baseEnv.AG_LANG;
+    delete baseEnv.LC_ALL;
+    delete baseEnv.LC_MESSAGES;
+    delete baseEnv.LANGUAGE;
+    delete baseEnv.LANG;
+
+    const enEnv = { ...baseEnv, LC_ALL: 'en_US.UTF-8', LANG: 'en_US.UTF-8' };
+    const zhEnv = { ...baseEnv, LC_ALL: 'zh_CN.UTF-8', LANG: 'zh_CN.UTF-8' };
+
+    // English terminal logs must contain English text and zero CJK characters
+    const enHelp = spawnSync(process.execPath, [path.join(ROOT, 'unlock.js'), '--help'], {
+      encoding: 'utf8',
+      env: enEnv,
+    });
+    assert.equal(enHelp.status, 0);
+    assert.ok(enHelp.stdout.includes('Commands:'));
+    assert.equal(/[\u4e00-\u9fff]/.test(enHelp.stdout), false, `Unexpected CJK in English --help:\n${enHelp.stdout}`);
+
+    const enStatus = spawnSync(process.execPath, [path.join(ROOT, 'unlock.js'), 'status'], {
+      encoding: 'utf8',
+      env: enEnv,
+    });
+    assert.equal(enStatus.status, 0);
+    assert.ok(enStatus.stdout.includes('=== Antigravity Region Unlock Status'));
+    assert.equal(/[\u4e00-\u9fff]/.test(enStatus.stdout), false, `Unexpected CJK in English status:\n${enStatus.stdout}`);
+
+    const enPatch = spawnSync(process.execPath, [path.join(ROOT, 'unlock.js'), 'patch', '--binary', binEn], {
+      encoding: 'utf8',
+      env: enEnv,
+    });
+    assert.equal(enPatch.status, 0, enPatch.stderr);
+    assert.ok(enPatch.stdout.includes('[patched]'));
+    assert.ok(enPatch.stdout.includes('backup='));
+    assert.equal(/[\u4e00-\u9fff]/.test(enPatch.stdout), false);
+
+    const enSkip = spawnSync(process.execPath, [path.join(ROOT, 'unlock.js'), 'patch', '--binary', binEn], {
+      encoding: 'utf8',
+      env: enEnv,
+    });
+    assert.equal(enSkip.status, 0);
+    assert.ok(enSkip.stdout.includes('is already region-unlocked'));
+    assert.equal(/[\u4e00-\u9fff]/.test(enSkip.stdout), false);
+
+    const enErr = spawnSync(process.execPath, [path.join(ROOT, 'unlock.js'), 'status', '--unknown-opt'], {
+      encoding: 'utf8',
+      env: enEnv,
+    });
+    assert.equal(enErr.status, 2);
+    assert.ok(enErr.stderr.includes('Unknown option: --unknown-opt'));
+    assert.ok(enErr.stderr.includes('Usage:'));
+    assert.equal(/[\u4e00-\u9fff]/.test(enErr.stderr), false);
+
+    // Chinese terminal logs must output Chinese text
+    const zhHelp = spawnSync(process.execPath, [path.join(ROOT, 'unlock.js'), '--help'], {
+      encoding: 'utf8',
+      env: zhEnv,
+    });
+    assert.equal(zhHelp.status, 0);
+    assert.ok(zhHelp.stdout.includes('子命令:'));
+
+    const zhStatus = spawnSync(process.execPath, [path.join(ROOT, 'unlock.js'), 'status'], {
+      encoding: 'utf8',
+      env: zhEnv,
+    });
+    assert.equal(zhStatus.status, 0);
+    assert.ok(zhStatus.stdout.includes('=== Antigravity 地区解锁状态'));
+
+    const zhPatch = spawnSync(process.execPath, [path.join(ROOT, 'unlock.js'), 'patch', '--binary', binZh], {
+      encoding: 'utf8',
+      env: zhEnv,
+    });
+    assert.equal(zhPatch.status, 0, zhPatch.stderr);
+    assert.ok(zhPatch.stdout.includes('备份='));
+
+    const zhSkip = spawnSync(process.execPath, [path.join(ROOT, 'unlock.js'), 'patch', '--binary', binZh], {
+      encoding: 'utf8',
+      env: zhEnv,
+    });
+    assert.equal(zhSkip.status, 0);
+    assert.ok(zhSkip.stdout.includes('已处于地区解锁状态'));
+
+    const zhErr = spawnSync(process.execPath, [path.join(ROOT, 'unlock.js'), 'status', '--unknown-opt'], {
+      encoding: 'utf8',
+      env: zhEnv,
+    });
+    assert.equal(zhErr.status, 2);
+    assert.ok(zhErr.stderr.includes('未知参数: --unknown-opt'));
+    assert.ok(zhErr.stderr.includes('用法:'));
+
+    // 3. Verify scripts/*.js, Remote SSH embedded patcher, PowerShell wrappers, and Bash wrappers in both locales
+    for (const scriptRel of ['cli-unlock.js', 'desktop-unlock.js', 'vscode-unlock.js']) {
+      const sp = path.join(ROOT, 'scripts', scriptRel);
+      const sEn = spawnSync(process.execPath, [sp, '--help'], { encoding: 'utf8', env: enEnv });
+      assert.equal(sEn.status, 0, sEn.stderr);
+      assert.ok(sEn.stdout.includes('Usage:'));
+      assert.equal(/[\u4e00-\u9fff]/.test(sEn.stdout), false, `Unexpected CJK in ${scriptRel} English --help`);
+
+      const sZh = spawnSync(process.execPath, [sp, '--help'], { encoding: 'utf8', env: zhEnv });
+      assert.equal(sZh.status, 0, sZh.stderr);
+      assert.ok(sZh.stdout.includes('用法:'));
+    }
+
+    // Verify self-contained Remote SSH patcher source embeds locale helpers cleanly
+    const remotePatcherJs = path.join(tmp, 'remote-patcher.js');
+    fs.writeFileSync(remotePatcherJs, elfUnlock.getRemoteNodePatcherSource(), 'utf8');
+    const badElf = path.join(tmp, 'tiny.bin');
+    fs.writeFileSync(badElf, 'short');
+    const remErrEn = spawnSync(process.execPath, [remotePatcherJs, '--analyze', badElf], {
+      encoding: 'utf8',
+      env: enEnv,
+    });
+    assert.notEqual(remErrEn.status, 0);
+    assert.ok(remErrEn.stderr.includes('Target file is too small'));
+    assert.equal(/[\u4e00-\u9fff]/.test(remErrEn.stderr), false);
+
+    const remErrZh = spawnSync(process.execPath, [remotePatcherJs, '--analyze', badElf], {
+      encoding: 'utf8',
+      env: zhEnv,
+    });
+    assert.notEqual(remErrZh.status, 0);
+    assert.ok(remErrZh.stderr.includes('目标文件过小'));
+
+    if (process.platform === 'win32') {
+      for (const psScript of ['unlock-all.ps1', 'build-unlocked-app.ps1']) {
+        const psEn = spawnSync(
+          'powershell',
+          ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', path.join(ROOT, 'windows', psScript), '-Help'],
+          { encoding: 'utf8', env: enEnv }
+        );
+        assert.equal(psEn.status, 0, psEn.stderr);
+        assert.ok(psEn.stdout.includes('Usage:'));
+        assert.equal(/[\u4e00-\u9fff]/.test(psEn.stdout), false, `Unexpected CJK in ${psScript} English -Help`);
+
+        const psZh = spawnSync(
+          'powershell',
+          ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', path.join(ROOT, 'windows', psScript), '-Help'],
+          { encoding: 'utf8', env: zhEnv }
+        );
+        assert.equal(psZh.status, 0, psZh.stderr);
+        assert.ok(psZh.stdout.includes('用法:'));
+      }
+    }
+
+    let bashBin = null;
+    const bashProbe = spawnSync('bash', ['--version'], { encoding: 'utf8' });
+    if (bashProbe.status === 0) {
+      bashBin = 'bash';
+    } else if (process.platform === 'win32' && fs.existsSync('C:\\Program Files\\Git\\bin\\bash.exe')) {
+      bashBin = 'C:\\Program Files\\Git\\bin\\bash.exe';
+    }
+    if (bashBin) {
+      for (const relScript of [['linux', 'build-unlocked-app.sh'], ['macos', 'build-unlocked-app.sh']]) {
+        const shPath = path.join(ROOT, ...relScript);
+        const shSyntax = spawnSync(bashBin, ['-n', shPath], { encoding: 'utf8' });
+        assert.equal(shSyntax.status, 0, shSyntax.stderr);
+
+        const shEn = spawnSync(bashBin, [shPath, '--help'], { encoding: 'utf8', env: enEnv });
+        assert.equal(shEn.status, 0, shEn.stderr);
+        assert.ok(shEn.stdout.includes('Usage:'));
+        assert.equal(/[\u4e00-\u9fff]/.test(shEn.stdout), false);
+
+        const shZh = spawnSync(bashBin, [shPath, '--help'], { encoding: 'utf8', env: zhEnv });
+        assert.equal(shZh.status, 0, shZh.stderr);
+        assert.ok(shZh.stdout.includes('用法:'));
+      }
+    }
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }

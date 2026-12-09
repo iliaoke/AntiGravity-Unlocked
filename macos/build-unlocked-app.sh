@@ -21,8 +21,49 @@ FORCE=1
 WITH_REMOTE_SSH=0
 SIGN_IDENTITY="-"
 
+detect_is_zh() {
+  local val token
+  for val in "${AG_LANG:-}" "${LC_ALL:-}" "${LC_MESSAGES:-}" "${LANGUAGE:-}" "${LANG:-}"; do
+    if [[ -n "$val" ]]; then
+      token="${val%%:*}"
+      if [[ -n "$token" ]]; then
+        case "$token" in
+          [Zz][Hh]|[Zz][Hh][-_.]*|[Cc][Hh][Ii][Nn][Ee][Ss][Ee]*|[Cc][Hh][Ss]|[Cc][Hh][Tt]) return 0 ;;
+          *) return 1 ;;
+        esac
+      fi
+    fi
+  done
+  if [[ "$(uname -s)" == "Darwin" ]] && command -v defaults >/dev/null 2>&1; then
+    local mac_lang
+    mac_lang="$(defaults read -g AppleLanguages 2>/dev/null | sed -n 's/^[[:space:]]*"\{0,1\}\([A-Za-z-]*\).*/\1/p' | head -n 1 || true)"
+    case "$mac_lang" in
+      [Zz][Hh]*) return 0 ;;
+    esac
+  fi
+  return 1
+}
+
+IS_ZH=0
+if detect_is_zh; then
+  IS_ZH=1
+fi
+
+msg_ln() {
+  if [[ $IS_ZH -eq 1 ]]; then
+    printf '%s\n' "$1"
+  else
+    printf '%s\n' "$2"
+  fi
+}
+
+err_ln() {
+  msg_ln "$1" "$2" >&2
+}
+
 usage() {
-  cat <<'EOF'
+  if [[ $IS_ZH -eq 1 ]]; then
+    cat <<'EOF'
 用法: bash macos/build-unlocked-app.sh [选项]
 
 选项:
@@ -34,11 +75,25 @@ usage() {
   --no-overwrite          输出路径已存在时不覆盖
   -h, --help              显示本帮助信息
 EOF
+  else
+    cat <<'EOF'
+Usage: bash macos/build-unlocked-app.sh [options]
+
+Options:
+  --from <path>           Specify read-only source Antigravity.app path (defaults to /Applications/Antigravity.app.orig, then /Applications/Antigravity.app)
+  --app <path>            Specify isolated output .app path (default: /Applications/Antigravity-Unlocked.app; never point to official Antigravity.app)
+  --with-remote-ssh       Optional: inject Remote SSH Linux auto-unlock hook into cloned app.asar (app.asar is untouched by default)
+  --sign-identity <id>    Optional: specify local codesign certificate name or SHA-1 (defaults to ad-hoc signing "-")
+  --stage-only            Build and verify signature under /tmp staging directory only without writing to /Applications
+  --no-overwrite          Do not overwrite if output path already exists
+  -h, --help              Show this help message
+EOF
+  fi
 }
 
 require_arg() {
   if [[ $# -lt 2 || -z "${2:-}" ]]; then
-    echo "选项 $1 需要提供参数值" >&2
+    err_ln "选项 $1 需要提供参数值" "Option $1 requires a value"
     exit 2
   fi
 }
@@ -77,7 +132,7 @@ while [[ $# -gt 0 ]]; do
       exit 0
       ;;
     *)
-      echo "未知参数: $1" >&2
+      err_ln "未知参数: $1" "Unknown option: $1"
       usage >&2
       exit 2
       ;;
@@ -85,22 +140,22 @@ while [[ $# -gt 0 ]]; do
 done
 
 if [[ "$(uname -s)" != "Darwin" ]]; then
-  echo "此脚本仅用于构建 macOS 桌面客户端副本；Linux / Windows 环境请使用 node unlock.js build-desktop 或对应平台构建脚本" >&2
+  err_ln "此脚本仅用于构建 macOS 桌面客户端副本；Linux / Windows 环境请使用 node unlock.js build-desktop 或对应平台构建脚本" "This script is only for building macOS Desktop copies; on Linux / Windows use node unlock.js build-desktop or the platform script"
   exit 1
 fi
 
-command -v node >/dev/null 2>&1 || { echo "缺少 node，请先安装 Node.js (>= 18.18.0)" >&2; exit 1; }
-command -v codesign >/dev/null 2>&1 || { echo "缺少 codesign (Xcode Command Line Tools)" >&2; exit 1; }
+command -v node >/dev/null 2>&1 || { err_ln "缺少 node，请先安装 Node.js (>= 18.18.0)" "Missing node; please install Node.js (>= 18.18.0) first"; exit 1; }
+command -v codesign >/dev/null 2>&1 || { err_ln "缺少 codesign (Xcode Command Line Tools)" "Missing codesign (Xcode Command Line Tools)"; exit 1; }
 
 # 严禁将输出目标指向官方 Antigravity.app
 node -e '
 const path = require("path");
 const { assertNotOfficialAntigravityApp } = require(path.join(process.argv[1], "lib", "guards.js"));
-assertNotOfficialAntigravityApp(process.argv[2], "写入目标应用");
+assertNotOfficialAntigravityApp(process.argv[2], "write target app");
 ' "$ROOT_DIR" "$APP"
 
 if [[ $STAGE_ONLY -eq 0 && ( -e "$APP" || -L "$APP" ) && $FORCE -eq 0 ]]; then
-  echo "输出路径已存在: $APP （已指定 --no-overwrite）" >&2
+  err_ln "输出路径已存在: $APP （已指定 --no-overwrite）" "Output path already exists: $APP (--no-overwrite specified)"
   exit 1
 fi
 
@@ -112,8 +167,8 @@ if [[ -z "$SRC" ]]; then
   fi
 fi
 
-[[ -d "$SRC" ]] || { echo "找不到只读官方源应用: $SRC" >&2; exit 1; }
-[[ -f "$SRC/Contents/Resources/bin/language_server" ]] || { echo "源应用缺少 Contents/Resources/bin/language_server" >&2; exit 1; }
+[[ -d "$SRC" ]] || { err_ln "找不到只读官方源应用: $SRC" "Read-only official source app not found: $SRC"; exit 1; }
+[[ -f "$SRC/Contents/Resources/bin/language_server" ]] || { err_ln "源应用缺少 Contents/Resources/bin/language_server" "Source app is missing Contents/Resources/bin/language_server"; exit 1; }
 
 WORK="$(mktemp -d /tmp/ag-region-unlock.XXXXXX)"
 if [[ $STAGE_ONLY -eq 0 ]]; then
@@ -124,7 +179,7 @@ STAGE="$WORK/$(basename "$APP")"
 STAGE_LS="$STAGE/Contents/Resources/bin/language_server"
 SRC_LS="$SRC/Contents/Resources/bin/language_server"
 
-echo "==> 只读克隆 $SRC -> $STAGE"
+msg_ln "==> 只读克隆 $SRC -> $STAGE" "==> Cloning read-only $SRC -> $STAGE"
 cp -R -p "$SRC" "$STAGE"
 
 ENT_APP="$WORK/app.entitlements"
@@ -145,11 +200,11 @@ LS_SIGN_ID="$(codesign -dv "$SRC_LS" 2>&1 | sed -n 's/^Identifier=//p' | head -n
 </dict></plist>
 PLIST
 
-echo "==> [1/2] 修补桌面端 language_server 地区限制分支"
+msg_ln "==> [1/2] 修补桌面端 language_server 地区限制分支" "==> [1/2] Patching desktop language_server region restriction branch"
 node "$ROOT_DIR/scripts/desktop-unlock.js" --apply "$STAGE_LS"
 
 if [[ $WITH_REMOTE_SSH -eq 1 ]]; then
-  echo "==> [可选] 注入 Remote SSH 远端 Linux 地区自动解锁钩子 (app.asar) 并同步 Info.plist 摘要"
+  msg_ln "==> [可选] 注入 Remote SSH 远端 Linux 地区自动解锁钩子 (app.asar) 并同步 Info.plist 摘要" "==> [Optional] Injecting Remote SSH Linux auto-unlock hook (app.asar) and syncing Info.plist digest"
   ASAR_HASH="$(node "$ROOT_DIR/unlock.js" ssh-asar \
     --src-asar "$SRC/Contents/Resources/app.asar" \
     --dest-asar "$STAGE/Contents/Resources/app.asar" \
@@ -164,7 +219,7 @@ if [[ -f "$MAIN_EXEC" ]]; then
   mv -f "$MAIN_EXEC.tmp_inode" "$MAIN_EXEC"
 fi
 
-echo "==> [2/2] 重签名并严格校验"
+msg_ln "==> [2/2] 重签名并严格校验" "==> [2/2] Re-signing and running strict verification"
 if [[ "$SIGN_IDENTITY" == "-" ]]; then
   codesign --force --sign - --identifier "$LS_SIGN_ID" --options runtime --entitlements "$ENT_LS" "$STAGE_LS"
   # 外层应用绝不能加 --options runtime 或 --deep，否则 Library Validation 会拒绝加载 Google 原签的 Electron Framework
@@ -178,7 +233,7 @@ codesign --verify --strict "$STAGE_LS"
 codesign --verify --strict "$STAGE"
 
 if [[ $STAGE_ONLY -eq 1 ]]; then
-  echo "==> 完成 (--stage-only): $STAGE"
+  msg_ln "==> 完成 (--stage-only): $STAGE" "==> Done (--stage-only): $STAGE"
   exit 0
 fi
 
@@ -186,12 +241,12 @@ if [[ -e "$APP" || -L "$APP" ]]; then
   node -e '
   const path = require("path");
   const { assertNotOfficialAntigravityApp } = require(path.join(process.argv[1], "lib", "guards.js"));
-  assertNotOfficialAntigravityApp(process.argv[2], "覆盖旧副本");
+  assertNotOfficialAntigravityApp(process.argv[2], "overwrite previous copy");
   ' "$ROOT_DIR" "$APP"
   rm -rf "$APP"
 fi
 
 mv "$STAGE" "$APP"
 xattr -dr com.apple.quarantine "$APP" 2>/dev/null || true
-echo "==> 已生成纯净地区解锁桌面副本: $APP"
-echo "    原版官方应用保持只读未修改: $SRC"
+msg_ln "==> 已生成纯净地区解锁桌面副本: $APP" "==> Built clean region-unlocked Desktop copy: $APP"
+msg_ln "    原版官方应用保持只读未修改: $SRC" "    Official source app kept read-only and unmodified: $SRC"

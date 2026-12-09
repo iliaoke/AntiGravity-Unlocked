@@ -21,8 +21,42 @@ FORCE=1
 WITH_REMOTE_SSH=0
 CREATE_SHORTCUT=0
 
+detect_is_zh() {
+  local val token
+  for val in "${AG_LANG:-}" "${LC_ALL:-}" "${LC_MESSAGES:-}" "${LANGUAGE:-}" "${LANG:-}"; do
+    if [[ -n "$val" ]]; then
+      token="${val%%:*}"
+      if [[ -n "$token" ]]; then
+        case "$token" in
+          [Zz][Hh]|[Zz][Hh][-_.]*|[Cc][Hh][Ii][Nn][Ee][Ss][Ee]*|[Cc][Hh][Ss]|[Cc][Hh][Tt]) return 0 ;;
+          *) return 1 ;;
+        esac
+      fi
+    fi
+  done
+  return 1
+}
+
+IS_ZH=0
+if detect_is_zh; then
+  IS_ZH=1
+fi
+
+msg_ln() {
+  if [[ $IS_ZH -eq 1 ]]; then
+    printf '%s\n' "$1"
+  else
+    printf '%s\n' "$2"
+  fi
+}
+
+err_ln() {
+  msg_ln "$1" "$2" >&2
+}
+
 usage() {
-  cat <<'EOF'
+  if [[ $IS_ZH -eq 1 ]]; then
+    cat <<'EOF'
 用法: bash linux/build-unlocked-app.sh [选项]
 
 选项:
@@ -34,11 +68,25 @@ usage() {
   --no-overwrite          输出目录已存在时不覆盖
   -h, --help              显示本帮助信息
 EOF
+  else
+    cat <<'EOF'
+Usage: bash linux/build-unlocked-app.sh [options]
+
+Options:
+  --from <path>           Specify read-only source directory (auto-detects /opt/Antigravity, /usr/share/antigravity, ~/Antigravity-x64, etc.)
+  --app <path>            Specify isolated output directory (default: ~/.local/share/Antigravity-Unlocked; never point to official system directories)
+  --with-remote-ssh       Optional: inject Remote SSH Linux auto-unlock hook into cloned resources/app.asar
+  --create-shortcut       Optional: create Antigravity Unlocked launcher (.desktop) under ~/.local/share/applications/
+  --stage-only            Build and verify in a temporary staging directory only without writing final destination
+  --no-overwrite          Do not overwrite if output directory already exists
+  -h, --help              Show this help message
+EOF
+  fi
 }
 
 require_arg() {
   if [[ $# -lt 2 || -z "${2:-}" ]]; then
-    echo "选项 $1 需要提供参数值" >&2
+    err_ln "选项 $1 需要提供参数值" "Option $1 requires a value"
     exit 2
   fi
 }
@@ -76,7 +124,7 @@ while [[ $# -gt 0 ]]; do
       exit 0
       ;;
     *)
-      echo "未知参数: $1" >&2
+      err_ln "未知参数: $1" "Unknown option: $1"
       usage >&2
       exit 2
       ;;
@@ -84,7 +132,7 @@ while [[ $# -gt 0 ]]; do
 done
 
 if ! command -v node >/dev/null 2>&1; then
-  echo "未检测到 Node.js (node >= 18.18.0)，请先安装 Node.js 运行环境。" >&2
+  err_ln "未检测到 Node.js (node >= 18.18.0)，请先安装 Node.js 运行环境。" "Node.js (node >= 18.18.0) was not detected; please install Node.js first."
   exit 1
 fi
 
@@ -121,18 +169,18 @@ is_official_linux_dir() {
 }
 
 if is_official_linux_dir "$APP"; then
-  echo "安全拦截：严禁将输出目录 --app 指向官方系统安装目录 ($APP)" >&2
+  err_ln "安全拦截：严禁将输出目录 --app 指向官方系统安装目录 ($APP)" "Safety block: output directory --app must never point to official system installation directory ($APP)"
   exit 1
 fi
 
 node -e '
 const path = require("path");
 const { assertNotOfficialAntigravityApp } = require(path.join(process.argv[1], "lib", "guards.js"));
-assertNotOfficialAntigravityApp(process.argv[2], "写入目标应用");
+assertNotOfficialAntigravityApp(process.argv[2], "write target app");
 ' "$ROOT_DIR" "$APP"
 
 if [[ $STAGE_ONLY -eq 0 && ( -e "$APP" || -L "$APP" ) && $FORCE -eq 0 ]]; then
-  echo "输出目录已存在: $APP （已指定 --no-overwrite）" >&2
+  err_ln "输出目录已存在: $APP （已指定 --no-overwrite）" "Output directory already exists: $APP (--no-overwrite specified)"
   exit 1
 fi
 
@@ -169,9 +217,15 @@ if [[ -z "$SRC" ]]; then
   done
 fi
 
-[[ -n "$SRC" && -d "$SRC" ]] || { echo "未找到官方 Linux Antigravity 桌面安装或解压目录，请通过 --from <path> 指定。" >&2; exit 1; }
+[[ -n "$SRC" && -d "$SRC" ]] || {
+  err_ln "未找到官方 Linux Antigravity 桌面安装或解压目录，请通过 --from <path> 指定。" "Official Linux Antigravity Desktop installation or extracted directory not found; specify via --from <path>."
+  exit 1
+}
 SRC_LS="$(find_ls_in_dir "$SRC" || true)"
-[[ -n "$SRC_LS" ]] || { echo "源目录缺少 resources/bin/language_server: $SRC" >&2; exit 1; }
+[[ -n "$SRC_LS" ]] || {
+  err_ln "源目录缺少 resources/bin/language_server: $SRC" "Source directory is missing resources/bin/language_server: $SRC"
+  exit 1
+}
 
 if [[ $STAGE_ONLY -eq 0 ]]; then
   mkdir -p "$(dirname "$APP")"
@@ -182,7 +236,7 @@ else
 fi
 
 STAGE="$WORK/$(basename "$APP")"
-echo "==> 只读克隆 $SRC -> $STAGE"
+msg_ln "==> 只读克隆 $SRC -> $STAGE" "==> Cloning read-only $SRC -> $STAGE"
 cp -a "$SRC" "$STAGE"
 
 # 非 root 用户克隆时无法保留 chrome-sandbox 的 root:4755 SUID 位；
@@ -194,29 +248,32 @@ fi
 STAGE_LS="$(find_ls_in_dir "$STAGE")"
 chmod u+w "$STAGE_LS" 2>/dev/null || true
 
-echo "==> [1/2] 修补 Linux 桌面端 language_server (ELF64) 地区限制分支"
+msg_ln "==> [1/2] 修补 Linux 桌面端 language_server (ELF64) 地区限制分支" "==> [1/2] Patching Linux desktop language_server (ELF64) region restriction branch"
 node "$ROOT_DIR/unlock.js" desktop --apply "$STAGE_LS"
 
 if [[ $WITH_REMOTE_SSH -eq 1 ]]; then
   SRC_ASAR="$SRC/resources/app.asar"
   STAGE_ASAR="$STAGE/resources/app.asar"
-  [[ -f "$SRC_ASAR" ]] || { echo "未找到源 ASAR 文件: $SRC_ASAR" >&2; exit 1; }
-  echo "==> [可选] 注入 Remote SSH 远端 Linux 自动地区解锁钩子 (resources/app.asar)"
+  [[ -f "$SRC_ASAR" ]] || {
+    err_ln "未找到源 ASAR 文件: $SRC_ASAR" "Source ASAR file not found: $SRC_ASAR"
+    exit 1
+  }
+  msg_ln "==> [可选] 注入 Remote SSH 远端 Linux 自动地区解锁钩子 (resources/app.asar)" "==> [Optional] Injecting Remote SSH Linux auto-unlock hook (resources/app.asar)"
   ASAR_HASH="$(node "$ROOT_DIR/unlock.js" ssh-asar --src-asar "$SRC_ASAR" --dest-asar "$STAGE_ASAR")"
   echo "    app.asar header SHA-256: $ASAR_HASH"
 fi
 
-echo "==> [2/2] 校验修补后的桌面端 ELF64 状态"
+msg_ln "==> [2/2] 校验修补后的桌面端 ELF64 状态" "==> [2/2] Verifying patched desktop ELF64 status"
 node "$ROOT_DIR/unlock.js" desktop --analyze "$STAGE_LS"
 
 if [[ $STAGE_ONLY -eq 1 ]]; then
-  echo "==> 完成 (--stage-only): $STAGE"
+  msg_ln "==> 完成 (--stage-only): $STAGE" "==> Done (--stage-only): $STAGE"
   exit 0
 fi
 
 if [[ -e "$APP" || -L "$APP" ]]; then
   if is_official_linux_dir "$APP"; then
-    echo "安全拦截：拒绝覆盖官方系统目录: $APP" >&2
+    err_ln "安全拦截：拒绝覆盖官方系统目录: $APP" "Safety block: refusing to overwrite official system directory: $APP"
     exit 1
   fi
   chmod -R u+w "$APP" 2>/dev/null || true
@@ -244,11 +301,11 @@ Categories=Development;IDE;
 StartupWMClass=Antigravity
 DESKTOP
   chmod 0644 "$DESKTOP_FILE"
-  echo "==> 已创建桌面应用启动器: $DESKTOP_FILE"
+  msg_ln "==> 已创建桌面应用启动器: $DESKTOP_FILE" "==> Created desktop application launcher: $DESKTOP_FILE"
 fi
 
-echo "==> 已生成 Linux 纯净地区解锁桌面副本: $APP"
+msg_ln "==> 已生成 Linux 纯净地区解锁桌面副本: $APP" "==> Built clean region-unlocked Linux Desktop copy: $APP"
 if [[ -f "$APP/antigravity" ]]; then
-  echo "    启动入口: $APP/antigravity"
+  msg_ln "    启动入口: $APP/antigravity" "    Entry executable: $APP/antigravity"
 fi
-echo "    原版目录保持只读未修改: $SRC"
+msg_ln "    原版目录保持只读未修改: $SRC" "    Official source directory kept read-only and unmodified: $SRC"

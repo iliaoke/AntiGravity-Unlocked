@@ -5,8 +5,14 @@ const {
   getVSCodeAgyBinaryPath,
   runVSCodeAntigravityRegionUnlock,
 } = require('../lib/vscode-unlock');
+const { tr } = require('../lib/locale');
 
-const USAGE = 'Usage: node scripts/vscode-unlock.js [--analyze|--apply] [--binary <path>] [--json]';
+function getUsage() {
+  return tr(
+    '用法: node scripts/vscode-unlock.js [--analyze|--apply] [--binary <path>] [--json]',
+    'Usage: node scripts/vscode-unlock.js [--analyze|--apply] [--binary <path>] [--json]'
+  );
+}
 
 function parseArgs(argv) {
   const options = { action: 'analyze', binaryPath: null, json: false, help: false };
@@ -18,10 +24,12 @@ function parseArgs(argv) {
     else if (arg === '-h' || arg === '--help') options.help = true;
     else if (arg === '--binary') {
       const value = argv[++i];
-      if (!value || value.startsWith('--')) throw new Error('--binary 需要文件路径');
+      if (!value || value.startsWith('--')) {
+        throw new Error(tr('--binary 需要文件路径', '--binary requires a file path'));
+      }
       options.binaryPath = value;
     } else {
-      throw new Error(`未知参数: ${arg}`);
+      throw new Error(tr(`未知参数: ${arg}`, `Unknown option: ${arg}`));
     }
   }
   return options;
@@ -34,26 +42,39 @@ function printResult(result, options) {
   }
 
   if (!result.ok) {
-    const prefix = options.action === 'apply' ? '解锁失败' : '检查失败';
-    console.error(`${prefix}: ${result.error || result.reason || '未知错误'}`);
+    const prefix =
+      options.action === 'apply'
+        ? tr('解锁失败', 'Unlock failed')
+        : tr('检查失败', 'Check failed');
+    console.error(`${prefix}: ${result.error || result.reason || tr('未知错误', 'Unknown error')}`);
     return;
   }
 
   if (options.action === 'apply') {
     console.log(result.message);
-    console.log(`目标: ${result.targetPath}`);
-    if (result.backupPath) console.log(`备份: ${result.backupPath}`);
+    console.log(tr(`目标: ${result.targetPath}`, `Target: ${result.targetPath}`));
+    if (result.backupPath) console.log(tr(`备份: ${result.backupPath}`, `Backup: ${result.backupPath}`));
     if (result.changed) {
-      console.log('重载 VSCode 窗口或重启 Antigravity Agent Server 后生效。');
+      console.log(
+        tr(
+          '重载 VSCode 窗口或重启 Antigravity Agent Server 后生效。',
+          'Reload the VSCode window or restart Antigravity Agent Server to apply changes.'
+        )
+      );
     }
-    console.log('扩展更新 agy 后补丁会被替换，需要重新运行本命令。');
+    console.log(
+      tr(
+        '扩展更新 agy 后补丁会被替换，需要重新运行本命令。',
+        'Extension updates to agy will overwrite the patch; re-run this command after updating.'
+      )
+    );
     return;
   }
 
   if (!result.found) {
     console.log(`[not_found] ${result.message}`);
     const target = result.binaryPath || result.candidatePaths?.[0] || getVSCodeAgyBinaryPath();
-    console.log(`目标: ${target}`);
+    console.log(tr(`目标: ${target}`, `Target: ${target}`));
     return;
   }
 
@@ -61,7 +82,7 @@ function printResult(result, options) {
   const detail =
     result.reason ||
     (result.regionUnlock && !result.regionUnlock.ok
-      ? result.regionUnlock.error || result.regionUnlock.reason || '地区分支分析失败'
+      ? result.regionUnlock.error || result.regionUnlock.reason || tr('地区分支分析失败', 'Region branch analysis failed')
       : null);
   if (detail) {
     console.log(detail);
@@ -74,14 +95,24 @@ function main(argv = process.argv.slice(2)) {
     options = parseArgs(argv);
   } catch (error) {
     console.error(error.message);
-    console.error(USAGE);
+    console.error(getUsage());
     return 2;
   }
 
   if (options.help) {
-    console.log('Google Antigravity VSCode 扩展地区解锁（修改其 ~/.gemini/bin/agy[.exe] 后端）');
-    console.log(USAGE);
-    console.log('支持 Windows 11 PE32+ (x86-64/ARM64)、macOS ARM64 Mach-O 与 Linux x86-64/ARM64 ELF64；默认仅分析，--apply 才写入。');
+    console.log(
+      tr(
+        'Google Antigravity VSCode 扩展地区解锁（修改其 ~/.gemini/bin/agy[.exe] 后端）',
+        'Google Antigravity VSCode Extension region unlocker (patches ~/.gemini/bin/agy[.exe] backend)'
+      )
+    );
+    console.log(getUsage());
+    console.log(
+      tr(
+        '支持 Windows 11 PE32+ (x86-64/ARM64)、macOS ARM64 Mach-O 与 Linux x86-64/ARM64 ELF64；默认仅分析，--apply 才写入。',
+        'Supports Windows 11 PE32+ (x86-64/ARM64), macOS ARM64 Mach-O, and Linux x86-64/ARM64 ELF64; read-only analyze by default, writes only with --apply.'
+      )
+    );
     return 0;
   }
 

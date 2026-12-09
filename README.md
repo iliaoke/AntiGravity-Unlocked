@@ -14,6 +14,28 @@ Originally extracted from the region-unlock core of [cli117/antigravity-hakimi](
 | macOS (`Apple Silicon ARM64`) | Cloned Desktop App, `agy` CLI, VSCode Extension | `node unlock.js` / `macos/build-unlocked-app.sh` | `~/Library/Application Support/antigravity-region-unlock/backups` |
 | Linux / WSL2 (`x86-64` / `arm64`) | Cloned Desktop App, `agy` CLI, VSCode Extension, Remote SSH / WSL2 `language_server` | `node unlock.js` / `linux/build-unlocked-app.sh` | `~/.local/state/antigravity-region-unlock/backups` |
 
+## Getting Started (Prerequisites)
+
+Before running the platform-specific commands below, complete these setup steps:
+
+1. **Verify Node.js**: Ensure [Node.js](https://nodejs.org/) (`>= 18.18.0`) is installed (`npm install` is **not** required—this project has zero external dependencies).
+2. **Download and Extract the Source Code**:
+   - **Option A (Download ZIP)**: Click **Code → Download ZIP** at the top of this repository page and **extract** the archive to a local folder (on Windows, extract all files first rather than running scripts from inside the ZIP preview).
+   - **Option B (Git Clone)**:
+     ```bash
+     git clone https://github.com/iliaoke/AntiGravity-Unlocked.git
+     ```
+3. **Open a Terminal in the Project Folder**:
+   - **Windows 11**: Open the extracted project folder (the directory containing `unlock.js`), right-click an empty area, and select **Open in Terminal** (launches PowerShell); or `cd` into the folder from an existing PowerShell window:
+     ```powershell
+     cd C:\path\to\AntiGravity-Unlocked
+     ```
+   - **macOS / Linux / WSL2**: Open **Terminal** and `cd` into the extracted project directory:
+     ```bash
+     cd /path/to/AntiGravity-Unlocked
+     ```
+   - Run `node -v` to confirm `v18.18.0` or newer, then follow the guide for your operating system below (terminal logs automatically switch between English and Chinese based on your system locale).
+
 ## Windows 11 Guide (Patch & Restore)
 
 Before patching or restoring `agy.exe` or the VSCode extension backend on Windows 11, close any running VSCode windows and `agy` terminal sessions so Windows does not lock the `.exe` files.

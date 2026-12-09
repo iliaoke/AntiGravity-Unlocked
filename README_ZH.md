@@ -16,6 +16,28 @@
 | macOS (`Apple Silicon ARM64`) | 桌面端副本、`agy` CLI、VSCode 扩展 | `node unlock.js` / `macos/build-unlocked-app.sh` | `~/Library/Application Support/antigravity-region-unlock/backups` |
 | Linux / WSL2 (`x86-64` / `arm64`) | 桌面端副本、`agy` CLI、VSCode 扩展、Remote SSH / WSL2 `language_server` | `node unlock.js` / `linux/build-unlocked-app.sh` | `~/.local/state/antigravity-region-unlock/backups` |
 
+## 快速开始（准备工作）
+
+在执行下方各平台使用指南中的命令前，请先完成以下准备步骤：
+
+1. **确认 Node.js 环境**：确保本机已安装 [Node.js](https://nodejs.org/)（版本 `>= 18.18.0`；本项目零第三方依赖，**无需**执行 `npm install`）。
+2. **下载并解压源代码**：
+   - **方式 A（下载压缩包）**：点击本仓库页面右上角的 **Code → Download ZIP** 下载源码压缩包，并将其**解压**到本地任意目录（Windows 下请先完整解压到文件夹，勿直接在压缩包预览窗口中运行）。
+   - **方式 B（Git 克隆）**：
+     ```bash
+     git clone https://github.com/iliaoke/AntiGravity-Unlocked.git
+     ```
+3. **打开终端并进入项目目录**：
+   - **Windows 11**：打开解压后的项目文件夹（包含 `unlock.js` 的目录），在空白处右键选择 **在终端中打开**（打开 PowerShell）；或在已打开的 PowerShell 中执行 `cd` 切换到该目录：
+     ```powershell
+     cd C:\path\to\AntiGravity-Unlocked
+     ```
+   - **macOS / Linux / WSL2**：打开系统终端（Terminal），执行 `cd` 进入解压后的项目根目录：
+     ```bash
+     cd /path/to/AntiGravity-Unlocked
+     ```
+   - 可运行 `node -v` 确认 Node.js 版本不低于 `v18.18.0`，随后按下方对应系统指南执行命令即可（终端日志会根据系统语言环境自动切换中文或英文输出）。
+
 ## Windows 11 使用指南（修补与还原）
 
 在 Windows 11 上修改或还原 `agy.exe` 与 VSCode 扩展前，请先关闭正在运行的 VSCode 与 `agy` 终端窗口，避免进程占用导致 `.exe` 文件被系统锁定。

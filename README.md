@@ -291,7 +291,7 @@ flowchart TD
     end
 
     subgraph S3["3. Adaptive Instruction-Pattern Analysis"]
-        FN --> SCAN["Match 'free-tier' comparison loops (len == 9 & literal check)"]
+        FN --> SCAN["Match 'free-tier' comparison loops (len == 9 and literal check)"]
         SCAN --> ALLOW["allowedTiers loop (break / early return nil)"]
         SCAN --> INEL["ineligibleTiers loop (region-block match body)"]
         ALLOW -->|"Keep 100% untouched (abort if altered)"| GUARD["Fail-Closed Safety Guard"]

@@ -1,11 +1,11 @@
 #!/bin/bash
-# Linux (x86-64 & ARM64 ELF64) 桌面端纯净地区解锁独立副本构建脚本
+# Linux (x86-64 & ARM64 ELF64) 桌面端纯净地区解锁独立副本构建脚本（纯 Node.js 驱动）
 #
 # 机制与 macOS / Windows 11 桌面端完全对齐：
 #   1. 只读读取官方安装目录（/opt/Antigravity、/usr/share/antigravity 或自定义 .tar.gz 解压目录）
 #   2. 克隆至用户目录独立副本（默认 ~/.local/share/Antigravity-Unlocked，无需 sudo，不破坏系统包管理器）
-#   3. 对副本内 resources/bin/language_server 应用自适应 ELF64 地区解锁补丁（支持 Node.js 或纯 Python 3）
-#   4. 可选 --with-remote-ssh：向副本 app.asar 的 dist/remote/bootstrapScript.js 注入远端自动解锁钩子
+#   3. 通过 Node.js 对副本内 resources/bin/language_server 应用自适应 ELF64 地区解锁补丁
+#   4. 可选 --with-remote-ssh：向副本 app.asar 的 dist/remote/bootstrapScript.js 注入纯 Node.js 远端自动解锁钩子
 #   5. 可选 --create-shortcut：生成 ~/.local/share/applications/antigravity-unlocked.desktop 桌面菜单入口
 
 set -euo pipefail
@@ -28,7 +28,7 @@ usage() {
 选项:
   --from <path>           指定只读源目录（默认自动探测 /opt/Antigravity、/usr/share/antigravity、~/Antigravity-x64 等）
   --app <path>            指定输出独立目录（默认: ~/.local/share/Antigravity-Unlocked；严禁指向官方系统安装目录）
-  --with-remote-ssh       可选：同时向副本 resources/app.asar 注入 Remote SSH 远端自动地区解锁钩子（需 Node.js）
+  --with-remote-ssh       可选：同时向副本 resources/app.asar 注入 Remote SSH 远端自动地区解锁钩子
   --create-shortcut       可选：在 ~/.local/share/applications/ 创建 Antigravity Unlocked 桌面启动器 (.desktop)
   --stage-only            仅在临时目录完成构建与校验，不写入最终目录
   --no-overwrite          输出目录已存在时不覆盖
@@ -83,18 +83,8 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
-HAS_NODE=0
-HAS_PY3=0
-command -v node >/dev/null 2>&1 && HAS_NODE=1
-command -v python3 >/dev/null 2>&1 && HAS_PY3=1
-
-if [[ $HAS_NODE -eq 0 && $HAS_PY3 -eq 0 ]]; then
-  echo "未检测到 Node.js (node) 或 Python 3 (python3)，请先安装其中任意一个运行环境。" >&2
-  exit 1
-fi
-
-if [[ $WITH_REMOTE_SSH -eq 1 && $HAS_NODE -eq 0 ]]; then
-  echo "--with-remote-ssh 需要安装 Node.js 环境以重打包 resources/app.asar。" >&2
+if ! command -v node >/dev/null 2>&1; then
+  echo "未检测到 Node.js (node >= 18.18.0)，请先安装 Node.js 运行环境。" >&2
   exit 1
 fi
 
@@ -119,7 +109,7 @@ find_ls_in_dir() {
 
 is_official_linux_dir() {
   local target_abs
-  target_abs="$(python3 -c 'import os,sys; print(os.path.abspath(os.path.expanduser(sys.argv[1])).rstrip("/").lower())' "$1" 2>/dev/null || printf '%s' "$1" | tr '[:upper:]' '[:lower:]')"
+  target_abs="$(node -e 'const path=require("path"),os=require("os");let p=process.argv[1]||"";if(p==="~")p=os.homedir();else if(p.startsWith("~/"))p=path.join(os.homedir(),p.slice(2));process.stdout.write(path.resolve(p).replace(/\/+$/,"").toLowerCase());' "$1" 2>/dev/null || printf '%s' "$1" | tr '[:upper:]' '[:lower:]')"
   case "$target_abs" in
     /opt/antigravity|/opt/antigravity/*|/opt/antigravity.orig|/opt/antigravity.orig/*|\
     /usr/share/antigravity|/usr/share/antigravity/*|/usr/share/antigravity.orig|/usr/share/antigravity.orig/*|\
@@ -135,13 +125,11 @@ if is_official_linux_dir "$APP"; then
   exit 1
 fi
 
-if [[ $HAS_NODE -eq 1 ]]; then
-  node -e '
-  const path = require("path");
-  const { assertNotOfficialAntigravityApp } = require(path.join(process.argv[1], "lib", "guards.js"));
-  assertNotOfficialAntigravityApp(process.argv[2], "写入目标应用");
-  ' "$ROOT_DIR" "$APP"
-fi
+node -e '
+const path = require("path");
+const { assertNotOfficialAntigravityApp } = require(path.join(process.argv[1], "lib", "guards.js"));
+assertNotOfficialAntigravityApp(process.argv[2], "写入目标应用");
+' "$ROOT_DIR" "$APP"
 
 if [[ $STAGE_ONLY -eq 0 && ( -e "$APP" || -L "$APP" ) && $FORCE -eq 0 ]]; then
   echo "输出目录已存在: $APP （已指定 --no-overwrite）" >&2
@@ -207,11 +195,7 @@ STAGE_LS="$(find_ls_in_dir "$STAGE")"
 chmod u+w "$STAGE_LS" 2>/dev/null || true
 
 echo "==> [1/2] 修补 Linux 桌面端 language_server (ELF64) 地区限制分支"
-if [[ $HAS_NODE -eq 1 ]]; then
-  node "$ROOT_DIR/unlock.js" desktop --apply "$STAGE_LS"
-else
-  python3 "$ROOT_DIR/python/agy-patch.py" --binary "$STAGE_LS" --in-place
-fi
+node "$ROOT_DIR/unlock.js" desktop --apply "$STAGE_LS"
 
 if [[ $WITH_REMOTE_SSH -eq 1 ]]; then
   SRC_ASAR="$SRC/resources/app.asar"
@@ -223,11 +207,7 @@ if [[ $WITH_REMOTE_SSH -eq 1 ]]; then
 fi
 
 echo "==> [2/2] 校验修补后的桌面端 ELF64 状态"
-if [[ $HAS_NODE -eq 1 ]]; then
-  node "$ROOT_DIR/unlock.js" desktop --analyze "$STAGE_LS"
-else
-  python3 "$ROOT_DIR/python/linux-unlock.py" status --binary "$STAGE_LS"
-fi
+node "$ROOT_DIR/unlock.js" desktop --analyze "$STAGE_LS"
 
 if [[ $STAGE_ONLY -eq 1 ]]; then
   echo "==> 完成 (--stage-only): $STAGE"
@@ -239,6 +219,7 @@ if [[ -e "$APP" || -L "$APP" ]]; then
     echo "安全拦截：拒绝覆盖官方系统目录: $APP" >&2
     exit 1
   fi
+  chmod -R u+w "$APP" 2>/dev/null || true
   rm -rf "$APP"
 fi
 

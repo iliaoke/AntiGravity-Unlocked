@@ -1,7 +1,7 @@
 ﻿#Requires -Version 5.1
 <#
 .SYNOPSIS
-  Windows 11 (x64 & ARM64) Antigravity Desktop isolated region-unlocked copy builder.
+  Windows 11 (x64 & ARM64) Antigravity Desktop isolated region-unlocked copy builder (Pure Node.js).
 #>
 
 [CmdletBinding()]
@@ -31,7 +31,7 @@ function Show-Usage {
         "选项:",
         "  -From <path>            指定只读官方源目录（默认自动探测 %LOCALAPPDATA%\Programs\Antigravity 或 %ProgramFiles%\Antigravity）",
         "  -App <path>             指定输出独立目录（默认: %LOCALAPPDATA%\Programs\Antigravity-Unlocked；严禁指向官方安装目录）",
-        "  -WithRemoteSsh          可选：向副本 app.asar 注入 Remote SSH 远端 Linux 自动地区解锁钩子并同步 Antigravity.exe 摘要",
+        "  -WithRemoteSsh          可选：向副本 app.asar 注入纯 Node.js Remote SSH 远端 Linux 自动解锁钩子并同步 Antigravity.exe 摘要",
         "  -SelfSign               可选：自动创建或复用当前用户自签名证书执行 Authenticode 签名",
         "  -CertThumbprint <sha1>  可选：使用指定证书指纹执行 Authenticode 签名",
         "  -CreateShortcut         可选：在当前用户桌面创建 Antigravity Unlocked 快捷方式",
@@ -96,31 +96,6 @@ function Test-OfficialWindowsInstallPath {
         }
     }
     return $false
-}
-
-function Resolve-PythonRunner {
-    foreach ($name in @("python", "py", "python3")) {
-        $cmd = Get-Command $name -ErrorAction SilentlyContinue
-        if (-not $cmd) { continue }
-        $src = $cmd.Source
-        if (-not $src) { continue }
-        try {
-            if ($name -eq "py") {
-                & $src -3 -c "import sys; sys.exit(0 if sys.version_info[0] >= 3 else 1)" *> $null
-                if ($LASTEXITCODE -eq 0) {
-                    return @{ Exe = $src; Prefix = @("-3") }
-                }
-            } else {
-                & $src -c "import sys; sys.exit(0 if sys.version_info[0] >= 3 else 1)" *> $null
-                if ($LASTEXITCODE -eq 0) {
-                    return @{ Exe = $src; Prefix = @() }
-                }
-            }
-        } catch {
-            continue
-        }
-    }
-    return $null
 }
 
 function Resolve-SourceAppDir {
@@ -216,13 +191,8 @@ if (Test-OfficialWindowsInstallPath -CandidatePath $App) {
 }
 
 $NodeCmd = Get-Command node -ErrorAction SilentlyContinue
-$PyRunner = Resolve-PythonRunner
-
-if ((-not $NodeCmd) -and (-not $PyRunner)) {
-    throw "未检测到可用的 Node.js (node) 或 Python 3，请先安装其中任意一个运行环境。"
-}
-if ($WithRemoteSsh -and (-not $NodeCmd)) {
-    throw "-WithRemoteSsh 需要安装 Node.js 环境以重打包 app.asar。"
+if (-not $NodeCmd) {
+    throw "未检测到可用的 Node.js (node >= 18.18.0)，请先安装 Node.js 运行环境。"
 }
 
 if ((-not $StageOnly) -and (Test-Path -LiteralPath $App) -and $NoOverwrite) {
@@ -264,14 +234,8 @@ try {
     if ($lsItem.IsReadOnly) { $lsItem.IsReadOnly = $false }
 
     Write-Host "==> [1/2] 修补桌面端 language_server.exe 地区限制分支"
-    if ($NodeCmd) {
-        & $NodeCmd.Source (Join-Path $RootDir "unlock.js") desktop --apply $StageLs
-        if ($LASTEXITCODE -ne 0) { throw "Node.js 修补 language_server.exe 失败" }
-    } else {
-        $pyArgs = @() + $PyRunner.Prefix + @((Join-Path $RootDir "python\agy-patch.py"), "--binary", $StageLs, "--in-place")
-        & $PyRunner.Exe @pyArgs
-        if ($LASTEXITCODE -ne 0) { throw "Python 修补 language_server.exe 失败" }
-    }
+    & $NodeCmd.Source (Join-Path $RootDir "unlock.js") desktop --apply $StageLs
+    if ($LASTEXITCODE -ne 0) { throw "Node.js 修补 language_server.exe 失败" }
 
     $StageMainExe = Join-Path $StageDir "Antigravity.exe"
     if ($WithRemoteSsh) {
@@ -324,14 +288,8 @@ try {
         }
     } else {
         Write-Host "==> [2/2] 校验修补后的桌面端 PE32+ 状态"
-        if ($NodeCmd) {
-            & $NodeCmd.Source (Join-Path $RootDir "unlock.js") desktop --analyze $StageLs
-            if ($LASTEXITCODE -ne 0) { throw "修补后校验失败" }
-        } else {
-            $pyVerifyArgs = @() + $PyRunner.Prefix + @((Join-Path $RootDir "python\windows-unlock.py"), "status", "--binary", $StageLs)
-            & $PyRunner.Exe @pyVerifyArgs
-            if ($LASTEXITCODE -ne 0) { throw "Python 修补后状态校验失败" }
-        }
+        & $NodeCmd.Source (Join-Path $RootDir "unlock.js") desktop --analyze $StageLs
+        if ($LASTEXITCODE -ne 0) { throw "修补后校验失败" }
     }
 
     if ($StageOnly) {

@@ -1,12 +1,12 @@
 #!/bin/bash
-# macOS Apple Silicon (ARM64) 桌面端纯净地区解锁副本构建脚本
+# macOS Apple Silicon (ARM64) 桌面端纯净地区解锁副本构建脚本（纯 Node.js 驱动）
 #
 # 仅保留国家/地区限制解锁逻辑，零 UI 注入、零汉化、零监控条、零代理/自动升级改动：
 #   1. 只读读取本机 /Applications/Antigravity.app（严禁改动原版包）
 #   2. 克隆到独立副本（默认 /Applications/Antigravity-Unlocked.app）
 #   3. 对副本内 Contents/Resources/bin/language_server 应用自适应地区解锁补丁
 #   4. 可选 --with-remote-ssh：仅在 app.asar 的 dist/remote/bootstrapScript.js 注入
-#      远端 Linux language_server 自动地区解锁钩子并同步 ElectronAsarIntegrity（默认完全不动 app.asar）
+#      纯 Node.js 远端 Linux language_server 自动地区解锁钩子并同步 Info.plist ElectronAsarIntegrity
 #   5. 刷新主可执行文件 inode 并完成 codesign 重签与严格校验
 
 set -euo pipefail
@@ -85,11 +85,11 @@ while [[ $# -gt 0 ]]; do
 done
 
 if [[ "$(uname -s)" != "Darwin" ]]; then
-  echo "此脚本仅用于构建 macOS 桌面客户端副本；Linux 环境请使用 node unlock.js cli / vscode 或 python3 python/linux-unlock.py" >&2
+  echo "此脚本仅用于构建 macOS 桌面客户端副本；Linux / Windows 环境请使用 node unlock.js build-desktop 或对应平台构建脚本" >&2
   exit 1
 fi
 
-command -v node >/dev/null 2>&1 || { echo "缺少 node，请先安装 Node.js" >&2; exit 1; }
+command -v node >/dev/null 2>&1 || { echo "缺少 node，请先安装 Node.js (>= 18.18.0)" >&2; exit 1; }
 command -v codesign >/dev/null 2>&1 || { echo "缺少 codesign (Xcode Command Line Tools)" >&2; exit 1; }
 
 # 严禁将输出目标指向官方 Antigravity.app
@@ -149,23 +149,12 @@ echo "==> [1/2] 修补桌面端 language_server 地区限制分支"
 node "$ROOT_DIR/scripts/desktop-unlock.js" --apply "$STAGE_LS"
 
 if [[ $WITH_REMOTE_SSH -eq 1 ]]; then
-  command -v python3 >/dev/null 2>&1 || { echo "--with-remote-ssh 需要 python3 更新 Info.plist 摘要" >&2; exit 1; }
-  echo "==> [可选] 注入 Remote SSH 远端 Linux 地区自动解锁钩子 (app.asar)"
-  ASAR_HASH="$(node "$ROOT_DIR/unlock.js" ssh-asar --src-asar "$SRC/Contents/Resources/app.asar" --dest-asar "$STAGE/Contents/Resources/app.asar")"
-  python3 - "$STAGE/Contents/Info.plist" "$ASAR_HASH" <<'PY'
-import plistlib, sys
-plist_path, new_hash = sys.argv[1], sys.argv[2].strip()
-if len(new_hash) != 64:
-    sys.exit(f"非法 ASAR 摘要长度: {new_hash}")
-with open(plist_path, 'rb') as f:
-    plist = plistlib.load(f)
-integrity = plist.setdefault('ElectronAsarIntegrity', {})
-app_entry = integrity.setdefault('Resources/app.asar', {'algorithm': 'SHA256'})
-app_entry['algorithm'] = 'SHA256'
-app_entry['hash'] = new_hash
-with open(plist_path, 'wb') as f:
-    plistlib.dump(plist, f, sort_keys=False)
-PY
+  echo "==> [可选] 注入 Remote SSH 远端 Linux 地区自动解锁钩子 (app.asar) 并同步 Info.plist 摘要"
+  ASAR_HASH="$(node "$ROOT_DIR/unlock.js" ssh-asar \
+    --src-asar "$SRC/Contents/Resources/app.asar" \
+    --dest-asar "$STAGE/Contents/Resources/app.asar" \
+    --plist "$STAGE/Contents/Info.plist")"
+  echo "    app.asar header SHA-256: $ASAR_HASH"
 fi
 
 # 刷新主二进制 inode，避免 Apple Silicon cs_blob 缓存旧签名引发 SIGKILL

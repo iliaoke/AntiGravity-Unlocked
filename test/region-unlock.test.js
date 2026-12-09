@@ -9,6 +9,7 @@ const { spawnSync } = require('child_process');
 
 const ROOT = path.resolve(__dirname, '..');
 const guards = require('../lib/guards');
+const manifest = require('../lib/manifest');
 const machoUnlock = require('../lib/macho-unlock');
 const elfUnlock = require('../lib/elf-unlock');
 const peUnlock = require('../lib/pe-unlock');
@@ -17,6 +18,7 @@ const cliUnlock = require('../lib/cli-unlock');
 const vscodeUnlock = require('../lib/vscode-unlock');
 const asarMinimal = require('../lib/asar-minimal');
 const sshAsarUnlock = require('../lib/ssh-asar-unlock');
+const unlockManager = require('../lib/unlock-manager');
 
 function encodeArm64BCond(cond, fromOff, toOff) {
   const imm19 = (toOff - fromOff) / 4;
@@ -250,12 +252,6 @@ function writePeSectionHeader(buf, offset, { name, vsize, vaddr, rawsize, rawptr
   buf.writeUInt32LE(chars, offset + 36);
 }
 
-/**
- * Build a synthetic Windows 11 PE32+ fixture (`x86-64` or `arm64`) matching Go 1.26+
- * cgo PIE layout: `pcHeader.textStart == 0`, non-zero CRT stub offset before `runtime.text`,
- * `runtime.firstmoduledata` in `.data`, optional `ElectronAsar` integrity JSON in `.rdata`,
- * and an Authenticode `WIN_CERTIFICATE` trailer with valid PE CheckSum.
- */
 function buildPe64Fixture({ arch = 'x86-64', embedAsarHash = null } = {}) {
   const certOffset = 0x5000;
   const certSize = 0x200;
@@ -263,25 +259,24 @@ function buildPe64Fixture({ arch = 'x86-64', embedAsarHash = null } = {}) {
 
   const peOff = 0x80;
   const optOff = peOff + 24;
-  const optSize = 240; // standard PE32+ optional header size
+  const optSize = 240;
   const sectOff = optOff + optSize;
   const imageBase = 0x140000000n;
 
-  buf.writeUInt16LE(0x5a4d, 0); // MZ
+  buf.writeUInt16LE(0x5a4d, 0);
   buf.writeUInt32LE(peOff, 0x3c);
-  buf.writeUInt32LE(0x00004550, peOff); // PE\0\0
+  buf.writeUInt32LE(0x00004550, peOff);
   buf.writeUInt16LE(arch === 'arm64' ? 0xaa64 : 0x8664, peOff + 4);
-  buf.writeUInt16LE(3, peOff + 6); // .text, .rdata, .data
+  buf.writeUInt16LE(3, peOff + 6);
   buf.writeUInt16LE(optSize, peOff + 20);
   buf.writeUInt16LE(0x0022, peOff + 22);
 
-  buf.writeUInt16LE(0x020b, optOff); // PE32+
+  buf.writeUInt16LE(0x020b, optOff);
   buf.writeBigUInt64LE(imageBase, optOff + 24);
-  buf.writeUInt16LE(3, optOff + 68); // SUBSYSTEM_WINDOWS_CUI
-  buf.writeUInt16LE(0x8160, optOff + 70); // DYNAMIC_BASE | HIGH_ENTROPY_VA | NX_COMPAT
-  buf.writeUInt32LE(16, optOff + 108); // NumberOfRvaAndSizes
+  buf.writeUInt16LE(3, optOff + 68);
+  buf.writeUInt16LE(0x8160, optOff + 70);
+  buf.writeUInt32LE(16, optOff + 108);
 
-  // DataDirectory[4] = IMAGE_DIRECTORY_ENTRY_SECURITY (raw file offset + size)
   buf.writeUInt32LE(certOffset, optOff + 112 + 4 * 8);
   buf.writeUInt32LE(certSize, optOff + 112 + 4 * 8 + 4);
   buf.fill(0xab, certOffset, certOffset + certSize);
@@ -323,7 +318,6 @@ function buildPe64Fixture({ arch = 'x86-64', embedAsarHash = null } = {}) {
     chars: 0xc0000040,
   });
 
-  // Place Go runtime.text at +0x180 inside .text (simulating preceding C/CRT startup stubs)
   const crtStubSize = 0x180;
   const goTextOff = textOff + crtStubSize;
   const goTextVA = imageBase + BigInt(textRva + crtStubSize);
@@ -342,7 +336,6 @@ function buildPe64Fixture({ arch = 'x86-64', embedAsarHash = null } = {}) {
     branchMeta = { allowedOffset: x64Res.alwCmp + 4, inelBranchOff: x64Res.inelBranchOff };
   }
 
-  // Write .gopclntab inside .rdata with textStart == 0 (Go 1.26+ Windows PIE style)
   const pclnOff = rdataOff + 0x100;
   const pclnVA = imageBase + BigInt(rdataRva + 0x100);
   writeSyntheticGopclntab(
@@ -366,7 +359,6 @@ function buildPe64Fixture({ arch = 'x86-64', embedAsarHash = null } = {}) {
     buf.write(jsonPayload, rdataOff + 0xc00, 'utf8');
   }
 
-  // Populate runtime.firstmoduledata in .data (+0x00 pcHeader, +0x80 ftab, +0xa0 minpc/maxpc, +0xb0 text/etext)
   const modOff = dataOff + 0x80;
   buf.writeBigUInt64LE(pclnVA, modOff + 0x00);
   buf.writeBigUInt64LE(pclnVA + 0x400n, modOff + 0x80);
@@ -387,10 +379,11 @@ function buildPe64Fixture({ arch = 'x86-64', embedAsarHash = null } = {}) {
   };
 }
 
-test('zero-coupling audit: zero external dependencies and zero references to unrelated Hakimi modules', () => {
+test('zero-coupling & zero-Python audit: 100% pure Node.js, zero external dependencies, zero Python files or references', () => {
   const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'));
   assert.equal(pkg.dependencies, undefined);
   assert.equal(pkg.devDependencies, undefined);
+  assert.equal(fs.existsSync(path.join(ROOT, 'python')), false, 'python/ directory must not exist');
 
   const forbiddenRefs = [
     'AntigravityContextMeter',
@@ -404,6 +397,12 @@ test('zero-coupling audit: zero external dependencies and zero references to unr
     'hakimi-icon',
     'i18n-runtime',
     'zh-CN.json',
+    'python3',
+    'plistlib',
+    'agy-patch.py',
+    'linux-unlock.py',
+    'windows-unlock.py',
+    'getRemotePythonPatcherSource',
   ];
 
   function scanDir(dir) {
@@ -411,13 +410,21 @@ test('zero-coupling audit: zero external dependencies and zero references to unr
       const full = path.join(dir, entry.name);
       if (entry.isDirectory()) {
         if (entry.name !== 'test' && entry.name !== '.git') scanDir(full);
-      } else if (/\.(js|py|sh|ps1|cmd|json)$/.test(entry.name)) {
-        const text = fs.readFileSync(full, 'utf8');
-        for (const token of forbiddenRefs) {
+      } else {
+        assert.equal(entry.name.endsWith('.py'), false, `Unexpected Python file: ${full}`);
+        if (/\.(js|sh|ps1|json|md)$/.test(entry.name) || entry.name === '.gitattributes') {
+          const text = fs.readFileSync(full, 'utf8');
+          for (const token of forbiddenRefs) {
+            assert.equal(
+              text.includes(token),
+              false,
+              `Unexpected reference "${token}" in ${path.relative(ROOT, full)}`
+            );
+          }
           assert.equal(
-            text.includes(token),
+            /\bpython\b/i.test(text),
             false,
-            `Unexpected coupled reference "${token}" in ${path.relative(ROOT, full)}`
+            `Unexpected word "python" in ${path.relative(ROOT, full)}`
           );
         }
       }
@@ -426,7 +433,7 @@ test('zero-coupling audit: zero external dependencies and zero references to unr
   scanDir(ROOT);
 });
 
-test('macOS Desktop Mach-O ARM64 unlock supports .app directory resolution and guards official Antigravity.app', () => {
+test('macOS Desktop Mach-O ARM64 unlock supports .app directory resolution, macho CLI subcommand, and guards official Antigravity.app', () => {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ag-desktop-test-'));
   try {
     const fx = buildMachOArm64Fixture();
@@ -440,7 +447,13 @@ test('macOS Desktop Mach-O ARM64 unlock supports .app directory resolution and g
     assert.equal(pre.ok, true);
     assert.equal(pre.status, 'unpatched');
 
-    const applied = machoUnlock.applyRegionUnlock(appDir);
+    const rCli = spawnSync(
+      process.execPath,
+      [path.join(ROOT, 'unlock.js'), 'macho', '--apply', appDir, '--json'],
+      { encoding: 'utf8' }
+    );
+    assert.equal(rCli.status, 0, rCli.stderr);
+    const applied = JSON.parse(rCli.stdout);
     assert.equal(applied.ok, true);
     assert.equal(applied.status, 'patched');
 
@@ -460,7 +473,6 @@ test('macOS Desktop Mach-O ARM64 unlock supports .app directory resolution and g
 test('Windows 11 Desktop PE32+ (x86-64 & ARM64) unlock resolves cloned app dir, strips stale Authenticode, updates PE CheckSum, and guards official Windows installs', () => {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ag-win11-desktop-'));
   try {
-    // 1. Guard verification on official vs cloned Windows 11 paths
     assert.equal(
       guards.isOfficialAntigravityPath('C:\\Users\\Alice\\AppData\\Local\\Programs\\Antigravity\\resources\\bin\\language_server.exe'),
       true
@@ -485,7 +497,6 @@ test('Windows 11 Desktop PE32+ (x86-64 & ARM64) unlock resolves cloned app dir, 
       /Refusing to apply region unlock official Windows Antigravity installation/
     );
 
-    // 2. Cloned Windows 11 Desktop directory (PE32+ x86-64 with firstmoduledata & Authenticode trailer)
     const fxX64 = buildPe64Fixture({ arch: 'x86-64' });
     const clonedWinDir = path.join(tmp, 'AppData', 'Local', 'Programs', 'Antigravity-Unlocked');
     const winLsPath = path.join(clonedWinDir, 'resources', 'bin', 'language_server.exe');
@@ -505,16 +516,15 @@ test('Windows 11 Desktop PE32+ (x86-64 & ARM64) unlock resolves cloned app dir, 
     assert.equal(applied.modified, true);
 
     const patchedDisk = fs.readFileSync(winLsPath);
-    assert.equal(patchedDisk.length, fxX64.certOffset); // trailing invalidated cert table stripped cleanly
+    assert.equal(patchedDisk.length, fxX64.certOffset);
     assert.equal(
       patchedDisk.readUInt32LE(fxX64.checksumOffset),
       peUnlock.computePeChecksum(patchedDisk, fxX64.checksumOffset)
     );
-    assert.equal(patchedDisk[fxX64.allowedOffset], 0x75); // allowedTiers untouched
+    assert.equal(patchedDisk[fxX64.allowedOffset], 0x75);
     assert.equal(patchedDisk[fxX64.inelBranchOff], 0x90);
     assert.equal(patchedDisk[fxX64.inelBranchOff + 1], 0xe9);
 
-    // 3. Windows 11 ARM64 PE32+ verification
     const fxArm64 = buildPe64Fixture({ arch: 'arm64' });
     const arm64Exe = path.join(tmp, 'language_server_arm64.exe');
     fs.writeFileSync(arm64Exe, fxArm64.buf);
@@ -529,8 +539,8 @@ test('Windows 11 Desktop PE32+ (x86-64 & ARM64) unlock resolves cloned app dir, 
   }
 });
 
-test('Windows 11 agy.exe CLI (%LOCALAPPDATA%\\agy\\bin\\agy.exe) and VSCode extension (%USERPROFILE%\\.gemini\\bin\\agy.exe) unlock & Python byte-for-byte parity', () => {
-  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ag-win11-cli-vs-'));
+test('Windows 11 agy.exe CLI, VSCode extension, unified Node.js patch/restore, locate, and build-desktop lifecycle', () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ag-win11-node-lifecycle-'));
   try {
     const homeDir = path.join(tmp, 'UserHome');
     const localAppData = path.join(homeDir, 'AppData', 'Local');
@@ -538,7 +548,7 @@ test('Windows 11 agy.exe CLI (%LOCALAPPDATA%\\agy\\bin\\agy.exe) and VSCode exte
     const fxX64 = buildPe64Fixture({ arch: 'x86-64' });
     const fxArm64 = buildPe64Fixture({ arch: 'arm64' });
 
-    // 1. Windows 11 agy.exe CLI auto-detection & Node apply
+    // 1. Windows 11 agy.exe CLI & VSCode extension unlock + unified manifest.json recording
     const winCliBin = path.join(localAppData, 'agy', 'bin', 'agy.exe');
     fs.mkdirSync(path.dirname(winCliBin), { recursive: true });
     fs.writeFileSync(winCliBin, fxX64.buf);
@@ -553,12 +563,9 @@ test('Windows 11 agy.exe CLI (%LOCALAPPDATA%\\agy\\bin\\agy.exe) and VSCode exte
     assert.equal(cliRes.format, 'PE');
     assert.equal(cliRes.arch, 'x86-64');
     assert.equal(cliRes.changed, true);
-    assert.equal(cliRes.analysis.status, 'patched');
     const nodePatchedBytes = fs.readFileSync(winCliBin);
 
-    // 2. Windows 11 VSCode extension backend (~/.gemini/bin/agy.exe) on win32
     const winVsBin = vscodeUnlock.getVSCodeAgyBinaryPath({ homeDir, platform: 'win32' });
-    assert.ok(winVsBin.endsWith(path.join('.gemini', 'bin', 'agy.exe')));
     fs.mkdirSync(path.dirname(winVsBin), { recursive: true });
     fs.writeFileSync(winVsBin, fxArm64.buf);
 
@@ -572,56 +579,88 @@ test('Windows 11 agy.exe CLI (%LOCALAPPDATA%\\agy\\bin\\agy.exe) and VSCode exte
     assert.equal(vsRes.format, 'PE');
     assert.equal(vsRes.arch, 'arm64');
     assert.equal(vsRes.changed, true);
-    assert.equal(vsRes.analysis.status, 'patched');
-    assert.ok(cliRes.backupPath.includes(path.join('backups', 'cli-unlock')));
-    assert.ok(vsRes.backupPath.includes(path.join('backups', 'vscode-unlock')));
 
-    // 3. Python agy-patch.py & windows-unlock.py byte-for-byte parity with Node PE32+ patcher
-    const pyTargetA = path.join(tmp, 'py_agy_a.exe');
-    const pyTargetB = path.join(tmp, 'py_agy_b.exe');
-    fs.writeFileSync(pyTargetA, fxX64.buf);
-    fs.writeFileSync(pyTargetB, fxX64.buf);
+    // Both cliUnlock and vscodeUnlock recorded entries into manifest.json and can be restored via runBatchRestore!
+    const loadedManifest = manifest.loadBackupManifest({ stateDir });
+    assert.equal(Object.keys(loadedManifest.entries).length, 2);
 
-    const rAgyPy = spawnSync(
-      'python3',
-      [path.join(ROOT, 'python', 'agy-patch.py'), '--binary', pyTargetA, '--in-place'],
-      { encoding: 'utf8' }
+    const restoreAll = unlockManager.runBatchRestore({ platform: 'win32', homeDir, stateDir });
+    assert.equal(restoreAll.ok, true, JSON.stringify(restoreAll));
+    assert.equal(Buffer.compare(fs.readFileSync(winCliBin), fxX64.buf), 0);
+    assert.equal(Buffer.compare(fs.readFileSync(winVsBin), fxArm64.buf), 0);
+
+    // 2. node unlock.js patch (--dry-run, --out, in-place) + tamper-guarded restore + --force restore
+    const targetB = path.join(tmp, 'node_agy_b.exe');
+    const outPatched = path.join(tmp, 'node_agy_b.exe.patched');
+    fs.writeFileSync(targetB, fxX64.buf);
+
+    const env = { ...process.env, HOME: homeDir, LOCALAPPDATA: localAppData, AG_REGION_UNLOCK_STATE_DIR: stateDir };
+
+    const rLocate = spawnSync(
+      process.execPath,
+      [path.join(ROOT, 'unlock.js'), 'locate', '--binary', targetB, '--json'],
+      { encoding: 'utf8', env }
     );
-    assert.equal(rAgyPy.status, 0, rAgyPy.stderr + rAgyPy.stdout);
-    assert.equal(Buffer.compare(fs.readFileSync(pyTargetA), nodePatchedBytes), 0);
+    assert.equal(rLocate.status, 0, rLocate.stderr);
+    const locJson = JSON.parse(rLocate.stdout);
+    assert.equal(locJson.ok, true);
+    assert.equal(locJson.format, 'PE');
+    assert.ok(locJson.symbols['authclient.checkFreeTierEligibility']);
 
-    const rWinPy = spawnSync(
-      'python3',
-      [path.join(ROOT, 'python', 'windows-unlock.py'), 'patch', '--binary', pyTargetB, '--json'],
-      {
-        encoding: 'utf8',
-        env: { ...process.env, HOME: homeDir, LOCALAPPDATA: localAppData, AG_REGION_WINDOWS_STATE_DIR: stateDir },
-      }
+    const rDry = spawnSync(
+      process.execPath,
+      [path.join(ROOT, 'unlock.js'), 'patch', '--binary', targetB, '--dry-run', '--json'],
+      { encoding: 'utf8', env }
     );
-    assert.equal(rWinPy.status, 0, rWinPy.stderr + rWinPy.stdout);
-    assert.equal(Buffer.compare(fs.readFileSync(pyTargetB), nodePatchedBytes), 0);
+    assert.equal(rDry.status, 0, rDry.stderr);
+    assert.equal(JSON.parse(rDry.stdout).results[0].status, 'would_patch');
+    assert.equal(Buffer.compare(fs.readFileSync(targetB), fxX64.buf), 0);
 
-    // 4. Python windows-unlock.py restore + build-desktop pure-Python clone builder
-    const rWinRestore = spawnSync(
-      'python3',
-      [path.join(ROOT, 'python', 'windows-unlock.py'), 'restore', '--binary', pyTargetB, '--json'],
-      {
-        encoding: 'utf8',
-        env: { ...process.env, HOME: homeDir, LOCALAPPDATA: localAppData, AG_REGION_WINDOWS_STATE_DIR: stateDir },
-      }
+    const rOut = spawnSync(
+      process.execPath,
+      [path.join(ROOT, 'unlock.js'), 'patch', '--binary', targetB, '--out', outPatched, '--json'],
+      { encoding: 'utf8', env }
     );
-    assert.equal(rWinRestore.status, 0, rWinRestore.stderr + rWinRestore.stdout);
-    assert.equal(Buffer.compare(fs.readFileSync(pyTargetB), fxX64.buf), 0);
+    assert.equal(rOut.status, 0, rOut.stderr);
+    assert.equal(Buffer.compare(fs.readFileSync(outPatched), nodePatchedBytes), 0);
+    assert.equal(Buffer.compare(fs.readFileSync(targetB), fxX64.buf), 0);
 
+    const rPatch = spawnSync(
+      process.execPath,
+      [path.join(ROOT, 'unlock.js'), 'patch', '--binary', targetB, '--json'],
+      { encoding: 'utf8', env }
+    );
+    assert.equal(rPatch.status, 0, rPatch.stderr);
+    assert.equal(Buffer.compare(fs.readFileSync(targetB), nodePatchedBytes), 0);
+
+    // Simulate external modification to verify restore fails closed without --force, then succeeds with --force
+    const tampered = Buffer.concat([nodePatchedBytes, Buffer.from([0x00, 0x00])]);
+    fs.writeFileSync(targetB, tampered);
+    const rRestoreBlocked = spawnSync(
+      process.execPath,
+      [path.join(ROOT, 'unlock.js'), 'restore', '--binary', targetB, '--json'],
+      { encoding: 'utf8', env }
+    );
+    assert.equal(rRestoreBlocked.status, 1);
+
+    const rRestoreForced = spawnSync(
+      process.execPath,
+      [path.join(ROOT, 'unlock.js'), 'restore', '--binary', targetB, '--force', '--json'],
+      { encoding: 'utf8', env }
+    );
+    assert.equal(rRestoreForced.status, 0, rRestoreForced.stderr);
+    assert.equal(Buffer.compare(fs.readFileSync(targetB), fxX64.buf), 0);
+
+    // 3. Pure Node.js `node unlock.js build-desktop` for Windows directory layout
     const fakeOfficialWin = path.join(localAppData, 'Programs', 'Antigravity');
     const fakeClonedWin = path.join(localAppData, 'Programs', 'Antigravity-Unlocked');
     fs.mkdirSync(path.join(fakeOfficialWin, 'resources', 'bin'), { recursive: true });
     fs.writeFileSync(path.join(fakeOfficialWin, 'resources', 'bin', 'language_server.exe'), fxX64.buf);
 
     const rBuildDesk = spawnSync(
-      'python3',
+      process.execPath,
       [
-        path.join(ROOT, 'python', 'windows-unlock.py'),
+        path.join(ROOT, 'unlock.js'),
         'build-desktop',
         '--from',
         fakeOfficialWin,
@@ -629,13 +668,9 @@ test('Windows 11 agy.exe CLI (%LOCALAPPDATA%\\agy\\bin\\agy.exe) and VSCode exte
         fakeClonedWin,
         '--json',
       ],
-      {
-        encoding: 'utf8',
-        env: { ...process.env, HOME: homeDir, LOCALAPPDATA: localAppData },
-      }
+      { encoding: 'utf8', env }
     );
     assert.equal(rBuildDesk.status, 0, rBuildDesk.stderr + rBuildDesk.stdout);
-    // Official source remains untouched, cloned language_server.exe matches Node patched bytes
     assert.equal(
       Buffer.compare(fs.readFileSync(path.join(fakeOfficialWin, 'resources', 'bin', 'language_server.exe')), fxX64.buf),
       0
@@ -660,7 +695,6 @@ test('agy CLI and VSCode extension unlock work across Homebrew wrappers, Mach-O,
     const fxElf = buildElf64X64PieFixture();
     const fxMacho = buildMachOArm64Fixture();
 
-    // 1. Homebrew Cask wrapper resolution for agy CLI
     const versionDir = path.join(tmp, 'Caskroom', 'antigravity-cli', '1.5.25');
     const wrapper = path.join(versionDir, '.homebrew-command-wrappers', 'agy');
     const brewBin = path.join(versionDir, 'antigravity');
@@ -681,7 +715,15 @@ test('agy CLI and VSCode extension unlock work across Homebrew wrappers, Mach-O,
     assert.equal(cliRes.changed, true);
     assert.equal(cliRes.analysis.status, 'patched');
 
-    // 2. VSCode extension dedicated ~/.gemini/bin/agy ELF64 PIE backend
+    // Verify restoring via the Homebrew wrapper symlink resolves back to brewBin cleanly!
+    const brewRestore = unlockManager.runBatchRestore({
+      binaries: [brewLink],
+      homeDir,
+      stateDir,
+    });
+    assert.equal(brewRestore.ok, true, JSON.stringify(brewRestore));
+    assert.equal(Buffer.compare(fs.readFileSync(brewBin), fxMacho.buf), 0);
+
     const vscodeBin = vscodeUnlock.getVSCodeAgyBinaryPath({ homeDir, platform: 'linux' });
     fs.mkdirSync(path.dirname(vscodeBin), { recursive: true });
     fs.writeFileSync(vscodeBin, fxElf.buf, { mode: 0o755 });
@@ -701,8 +743,8 @@ test('agy CLI and VSCode extension unlock work across Homebrew wrappers, Mach-O,
   }
 });
 
-test('Python tools (agy-patch.py & linux-unlock.py) and unified unlock.js CLI match Node engine byte-for-byte including WSL2 .antigravity-server', () => {
-  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ag-py-parity-'));
+test('Unified unlock.js batch patch, glob discovery, status, and restore cover CLI, VSCode, Remote SSH Hub, and WSL2 .antigravity-server', () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ag-batch-node-'));
   try {
     const homeDir = path.join(tmp, 'home');
     const stateDir = path.join(tmp, 'state');
@@ -717,29 +759,38 @@ test('Python tools (agy-patch.py & linux-unlock.py) and unified unlock.js CLI ma
       fs.writeFileSync(p, fxElf.buf, { mode: 0o755 });
     }
 
-    const rPyVs = spawnSync(
-      'python3',
-      [path.join(ROOT, 'python', 'agy-patch.py'), '--vscode', '--in-place'],
-      { encoding: 'utf8', env: { ...process.env, HOME: homeDir } }
-    );
-    assert.equal(rPyVs.status, 0, rPyVs.stderr + rPyVs.stdout);
+    const env = {
+      ...process.env,
+      HOME: homeDir,
+      AG_REGION_UNLOCK_STATE_DIR: stateDir,
+      AGY_CLI_BIN: agyBin,
+    };
 
-    const rLinux = spawnSync(
-      'python3',
-      [path.join(ROOT, 'python', 'linux-unlock.py'), 'patch', '--json'],
-      {
-        encoding: 'utf8',
-        env: { ...process.env, HOME: homeDir, AG_REGION_LINUX_STATE_DIR: stateDir, AGY_CLI_BIN: '' },
-      }
+    // Test --glob discovery in status
+    const rGlobStatus = spawnSync(
+      process.execPath,
+      [path.join(ROOT, 'unlock.js'), 'status', '--glob', path.join(homeDir, '.antigravity-*', 'bin', '*', 'language_server'), '--json'],
+      { encoding: 'utf8', env }
     );
-    assert.equal(rLinux.status, 0, rLinux.stderr + rLinux.stdout);
-    const parsedLinux = JSON.parse(rLinux.stdout);
-    assert.equal(parsedLinux.ok, true);
+    assert.equal(rGlobStatus.status, 0, rGlobStatus.stderr);
+    assert.equal(JSON.parse(rGlobStatus.stdout).targets.length, 2);
 
+    // Batch patch all discovered targets
+    const rBatchPatch = spawnSync(
+      process.execPath,
+      [path.join(ROOT, 'unlock.js'), 'patch', '--json'],
+      { encoding: 'utf8', env }
+    );
+    assert.equal(rBatchPatch.status, 0, rBatchPatch.stderr + rBatchPatch.stdout);
+    const parsedPatch = JSON.parse(rBatchPatch.stdout);
+    assert.equal(parsedPatch.ok, true);
+    assert.ok(parsedPatch.results.length >= 4);
+
+    // Unified status confirms all 4 surfaces are patched
     const rUnified = spawnSync(
       process.execPath,
       [path.join(ROOT, 'unlock.js'), 'status', '--json'],
-      { encoding: 'utf8', env: { ...process.env, HOME: homeDir } }
+      { encoding: 'utf8', env }
     );
     assert.equal(rUnified.status, 0, rUnified.stderr);
     const statusReport = JSON.parse(rUnified.stdout);
@@ -748,12 +799,23 @@ test('Python tools (agy-patch.py & linux-unlock.py) and unified unlock.js CLI ma
     assert.equal(statusReport.linuxHubServers.length, 2);
     assert.equal(statusReport.linuxHubServers[0].status, 'patched');
     assert.equal(statusReport.linuxHubServers[1].status, 'patched');
+
+    // Batch restore returns every single binary byte-for-byte back to original ELF64
+    const rBatchRestore = spawnSync(
+      process.execPath,
+      [path.join(ROOT, 'unlock.js'), 'restore', '--json'],
+      { encoding: 'utf8', env }
+    );
+    assert.equal(rBatchRestore.status, 0, rBatchRestore.stderr + rBatchRestore.stdout);
+    for (const p of [agyBin, vsBin, hubBin, wslBin]) {
+      assert.equal(Buffer.compare(fs.readFileSync(p), fxElf.buf), 0);
+    }
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }
 });
 
-test('optional Remote SSH ASAR bootstrap injector only modifies bootstrapScript.js, syncs Windows Antigravity.exe ElectronAsar hash, and produces valid POSIX sh', () => {
+test('Remote SSH ASAR bootstrap injector uses pure Node.js remote patcher, syncs Windows Antigravity.exe & macOS Info.plist ElectronAsarIntegrity, and patches ELF64 via /bin/sh with zero stdout', () => {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ag-ssh-asar-'));
   try {
     const srcDir = path.join(tmp, 'src');
@@ -769,22 +831,63 @@ test('optional Remote SSH ASAR bootstrap injector only modifies bootstrapScript.
     const clonedWinDir = path.join(tmp, 'Antigravity-Unlocked');
     const destAsar = path.join(clonedWinDir, 'resources', 'app.asar');
     const clonedExe = path.join(clonedWinDir, 'Antigravity.exe');
+    const macPlist = path.join(tmp, 'Antigravity-Unlocked.app', 'Contents', 'Info.plist');
     asarMinimal.createAsarPackage(srcDir, srcAsar);
 
     const origAsarSha = asarMinimal.computeAsarHeaderSha256(srcAsar);
     const fxExe = buildPe64Fixture({ arch: 'x86-64', embedAsarHash: origAsarSha });
     fs.mkdirSync(clonedWinDir, { recursive: true });
+    fs.mkdirSync(path.dirname(macPlist), { recursive: true });
     fs.writeFileSync(clonedExe, fxExe.buf);
+    fs.writeFileSync(
+      macPlist,
+      `<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+\t<key>CFBundleName</key>
+\t<string>Antigravity</string>
+\t<key>ElectronAsarIntegrity</key>
+\t<dict>
+\t\t<key>Resources/app.asar</key>
+\t\t<dict>
+\t\t\t<key>algorithm</key>
+\t\t\t<string>SHA256</string>
+\t\t\t<key>hash</key>
+\t\t\t<string>${origAsarSha}</string>
+\t\t</dict>
+\t</dict>
+</dict>
+</plist>
+`,
+      'utf8'
+    );
 
     const injected = sshAsarUnlock.injectRemoteSshRegionIntoAsar({
       srcAsar,
       destAsar,
       exePath: clonedExe,
+      plistPath: macPlist,
     });
     assert.equal(injected.ok, true);
     assert.equal(injected.headerSha256.length, 64);
     assert.notEqual(injected.headerSha256, origAsarSha);
     assert.equal(injected.exeIntegritySync.updated, true);
+    assert.equal(injected.plistIntegritySync.updated, true);
+
+    // Verify Info.plist updated hash and preserved CFBundleName
+    const updatedPlist = fs.readFileSync(macPlist, 'utf8');
+    assert.ok(updatedPlist.includes(`<string>${injected.headerSha256}</string>`));
+    assert.equal(updatedPlist.includes(origAsarSha), false);
+    assert.ok(updatedPlist.includes('<string>Antigravity</string>'));
+
+    // Also test inserting ElectronAsarIntegrity when absent in Info.plist
+    const freshPlist = sshAsarUnlock.updatePlistXmlElectronAsarIntegrity(
+      '<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict><key>CFBundleIdentifier</key><string>com.google.antigravity</string></dict></plist>',
+      injected.headerSha256
+    );
+    assert.ok(freshPlist.includes('<key>ElectronAsarIntegrity</key>'));
+    assert.ok(freshPlist.includes(`<string>${injected.headerSha256}</string>`));
 
     const updatedExeBuf = fs.readFileSync(clonedExe);
     assert.ok(updatedExeBuf.includes(Buffer.from(injected.headerSha256, 'ascii')));
@@ -801,22 +904,53 @@ test('optional Remote SSH ASAR bootstrap injector only modifies bootstrapScript.
     );
 
     const mod = require(path.join(unpackCheck, 'dist', 'remote', 'bootstrapScript.js'));
-    const generatedSh = mod.build('#!/bin/sh\nset -u\n', '\nagy_main; exit $?\n');
+    const remoteDir = path.join(tmp, 'remote-hub');
+    const remoteBinDir = path.join(remoteDir, 'bin', '1.0.0');
+    const remoteLs = path.join(remoteBinDir, 'language_server');
+    fs.mkdirSync(remoteBinDir, { recursive: true });
+
+    const fxElf = buildElf64X64PieFixture();
+    const harnessHeader = `#!/bin/sh
+set -u
+agy_root='${remoteDir}'
+agy_bindir='${remoteBinDir}'
+agy_datadir='${remoteDir}/data'
+agy_daemon='${remoteDir}/daemon'
+agy_disc='${remoteDir}/disc'
+agy_bin='${remoteLs}'
+agy_serverpath=''
+agy_fail() { exit 1; }
+agy_install() { cp '${path.join(tmp, 'raw_ls')}' "$agy_bin" && chmod 755 "$agy_bin"; }
+agy_main() { agy_prepare; }
+`;
+    fs.writeFileSync(path.join(tmp, 'raw_ls'), fxElf.buf, { mode: 0o755 });
+    const generatedSh = mod.build(harnessHeader, '\nagy_main; exit $?\n');
     assert.ok(generatedSh.includes('ag_reg_patch_bin()'));
 
     const shSyntax = spawnSync('sh', ['-n'], { input: generatedSh, encoding: 'utf8' });
     assert.equal(shSyntax.status, 0, shSyntax.stderr);
 
+    // Execute the actual POSIX sh bootstrap hook end-to-end using Node.js on the simulated remote host!
+    const shExec = spawnSync('sh', [], { input: generatedSh, encoding: 'utf8' });
+    assert.equal(shExec.status, 0, shExec.stderr);
+    assert.equal(shExec.stdout, '', 'Remote SSH bootstrap hook must emit ZERO bytes to stdout');
+    assert.equal(elfUnlock.analyzeElfRegionUnlock(remoteLs).status, 'patched');
+    assert.equal(fs.existsSync(`${remoteLs}.region_stamp`), true);
+
     const macScriptSyntax = spawnSync('bash', ['-n', path.join(ROOT, 'macos', 'build-unlocked-app.sh')], {
       encoding: 'utf8',
     });
     assert.equal(macScriptSyntax.status, 0, macScriptSyntax.stderr);
+    const linScriptSyntax = spawnSync('bash', ['-n', path.join(ROOT, 'linux', 'build-unlocked-app.sh')], {
+      encoding: 'utf8',
+    });
+    assert.equal(linScriptSyntax.status, 0, linScriptSyntax.stderr);
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }
 });
 
-test('regression audit: Windows PowerShell 5.1 BOM/CRLF safety, CLI flag validation, PE32 rejection, and read-only/directory restore handling', () => {
+test('regression audit: Windows PowerShell 5.1 BOM/CRLF safety, CLI flag validation, PE32 rejection, read-only overwrite, and background timer/task schedulers', () => {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ag-audit-reg-'));
   try {
     // 1. PowerShell 5.1 encoding & parser safety (UTF-8 BOM, CRLF, zero here-strings, zero smart quotes)
@@ -833,72 +967,50 @@ test('regression audit: Windows PowerShell 5.1 BOM/CRLF safety, CLI flag validat
       const hasCrlf = text.includes('\r\n');
       const strippedCrlf = text.replace(/\r\n/g, '');
       assert.equal(strippedCrlf.includes('\r'), false, `${psName} contains bare CR`);
-      if (hasCrlf) {
-        assert.equal(strippedCrlf.includes('\n'), false, `${psName} mixes CRLF and bare LF`);
-      }
+      assert.equal(hasCrlf, true, `${psName} must use CRLF`);
+      assert.equal(strippedCrlf.includes('\n'), false, `${psName} mixes CRLF and bare LF`);
     }
 
-    // 2. windows-unlock.cmd pure ASCII + CRLF + actual Python execution probe
-    const cmdRaw = fs.readFileSync(path.join(ROOT, 'python', 'windows-unlock.cmd'));
-    for (let i = 0; i < cmdRaw.length; i++) {
-      assert.ok(cmdRaw[i] < 0x80, `windows-unlock.cmd contains non-ASCII byte at offset ${i}`);
-    }
-    const cmdText = cmdRaw.toString('ascii');
-    assert.ok(cmdText.includes('sys.version_info[0] >= 3'));
-    const cmdHasCrlf = cmdText.includes('\r\n');
-    const cmdStripped = cmdText.replace(/\r\n/g, '');
-    assert.equal(cmdStripped.includes('\r'), false);
-    if (cmdHasCrlf) {
-      assert.equal(cmdStripped.includes('\n'), false);
-    }
     const gitAttr = fs.readFileSync(path.join(ROOT, '.gitattributes'), 'utf8');
     assert.ok(gitAttr.includes('*.ps1 text eol=crlf'));
-    assert.ok(gitAttr.includes('*.cmd text eol=crlf'));
     assert.ok(gitAttr.includes('*.sh text eol=lf'));
 
-    // 3. CLI missing-value & unknown-flag validation (exit code 2)
+    // 2. CLI missing-value & unknown-flag validation (exit code 2)
     for (const badArgs of [
       ['status', '--bad-flag'],
+      ['patch', '--binary'],
+      ['restore', '--bad-flag'],
+      ['build-desktop', '--from'],
       ['desktop', '--analyze', '--bad-flag'],
       ['pe', '--analyze'],
       ['pe', '--bad-flag'],
       ['elf', '--apply'],
+      ['macho', '--apply'],
       ['ssh-asar', '--src-asar'],
       ['ssh-asar', '--src-asar', 'a.asar', '--exe'],
+      ['ssh-asar', '--src-asar', 'a.asar', '--plist'],
       ['ssh-asar', '--src-asar', '--json'],
+      ['install-timer', '--interval-minutes', '0'],
     ]) {
       const r = spawnSync(process.execPath, [path.join(ROOT, 'unlock.js'), ...badArgs], { encoding: 'utf8' });
       assert.equal(r.status, 2, `Expected exit 2 for args ${JSON.stringify(badArgs)}, got ${r.status}`);
     }
     assert.throws(() => sshAsarUnlock.injectRemoteSshRegionIntoAsar({}), /源 ASAR/);
 
-    // 4. 32-bit PE32 (magic 0x10b) binary is cleanly rejected by both Node and Python
+    // 3. 32-bit PE32 (magic 0x10b) binary is cleanly rejected
     const pe32Buf = Buffer.alloc(0x200, 0);
     pe32Buf.writeUInt16LE(0x5a4d, 0);
     pe32Buf.writeUInt32LE(0x80, 0x3c);
     pe32Buf.writeUInt32LE(0x00004550, 0x80);
-    pe32Buf.writeUInt16LE(0x014c, 0x80 + 4); // IMAGE_FILE_MACHINE_I386
+    pe32Buf.writeUInt16LE(0x014c, 0x80 + 4);
     pe32Buf.writeUInt16LE(0x00e0, 0x80 + 20);
-    pe32Buf.writeUInt16LE(0x010b, 0x80 + 24); // PE32 (32-bit)
+    pe32Buf.writeUInt16LE(0x010b, 0x80 + 24);
     const pe32Path = path.join(tmp, 'dummy32.exe');
     fs.writeFileSync(pe32Path, pe32Buf);
+    assert.equal(cliUnlock.isSupportedCliExecutable(pe32Path), false);
+    assert.equal(cliUnlock.detectAgyCliBinary({ searchPaths: [pe32Path], platform: 'win32' }).found, false);
 
-    const det32 = cliUnlock.detectAgyCliBinary({ searchPaths: [pe32Path], platform: 'win32' });
-    assert.equal(det32.found, false);
-
-    const pyCheck32 = spawnSync(
-      'python3',
-      [
-        '-c',
-        'import importlib.util, sys; s=importlib.util.spec_from_file_location("m", sys.argv[1]); m=importlib.util.module_from_spec(s); s.loader.exec_module(m); assert not m.is_supported_executable(sys.argv[2])',
-        path.join(ROOT, 'python', 'agy-patch.py'),
-        pe32Path,
-      ],
-      { encoding: 'utf8' }
-    );
-    assert.equal(pyCheck32.status, 0, pyCheck32.stderr);
-
-    // 5. windows-unlock.py directory-path restore & read-only clone overwrite in build-desktop
+    // 4. Read-only clone overwrite in build-desktop + directory-path patch & restore
     const fxX64 = buildPe64Fixture({ arch: 'x86-64' });
     const homeDir = path.join(tmp, 'WinHome');
     const localAppData = path.join(homeDir, 'AppData', 'Local');
@@ -908,50 +1020,99 @@ test('regression audit: Windows PowerShell 5.1 BOM/CRLF safety, CLI flag validat
     fs.mkdirSync(path.join(officialDir, 'resources', 'bin'), { recursive: true });
     fs.writeFileSync(path.join(officialDir, 'resources', 'bin', 'language_server.exe'), fxX64.buf);
 
-    // Pre-populate clonedDir with a read-only file to test rmtree onerror handler
     fs.mkdirSync(path.join(clonedDir, 'resources', 'bin'), { recursive: true });
     const roFile = path.join(clonedDir, 'readonly.txt');
     fs.writeFileSync(roFile, 'readonly');
     fs.chmodSync(roFile, 0o444);
 
-    const env = { ...process.env, HOME: homeDir, LOCALAPPDATA: localAppData, AG_REGION_WINDOWS_STATE_DIR: stateDir };
+    const env = { ...process.env, HOME: homeDir, LOCALAPPDATA: localAppData, AG_REGION_UNLOCK_STATE_DIR: stateDir };
     const rBuild = spawnSync(
-      'python3',
-      [path.join(ROOT, 'python', 'windows-unlock.py'), 'build-desktop', '--from', officialDir, '--app', clonedDir],
+      process.execPath,
+      [path.join(ROOT, 'unlock.js'), 'build-desktop', '--from', officialDir, '--app', clonedDir],
       { encoding: 'utf8', env }
     );
     assert.equal(rBuild.status, 0, rBuild.stderr + rBuild.stdout);
     assert.equal(fs.existsSync(roFile), false);
 
-    // Now test patch & restore passing the directory path (--binary clonedDir)
     const unpatchedClone = path.join(tmp, 'CustomClone');
     const unpatchedLs = path.join(unpatchedClone, 'resources', 'bin', 'language_server.exe');
     fs.mkdirSync(path.dirname(unpatchedLs), { recursive: true });
     fs.writeFileSync(unpatchedLs, fxX64.buf);
 
     const rPatchDir = spawnSync(
-      'python3',
-      [path.join(ROOT, 'python', 'windows-unlock.py'), 'patch', '--binary', unpatchedClone],
+      process.execPath,
+      [path.join(ROOT, 'unlock.js'), 'patch', '--binary', unpatchedClone],
       { encoding: 'utf8', env }
     );
     assert.equal(rPatchDir.status, 0, rPatchDir.stderr + rPatchDir.stdout);
 
     const rRestoreDir = spawnSync(
-      'python3',
-      [path.join(ROOT, 'python', 'windows-unlock.py'), 'restore', '--binary', unpatchedClone],
+      process.execPath,
+      [path.join(ROOT, 'unlock.js'), 'restore', '--binary', unpatchedClone],
       { encoding: 'utf8', env }
     );
     assert.equal(rRestoreDir.status, 0, rRestoreDir.stderr + rRestoreDir.stdout);
     assert.equal(Buffer.compare(fs.readFileSync(unpatchedLs), fxX64.buf), 0);
+
+    // 5. Linux systemd --user timer & Windows schtasks task managers (pure Node.js)
+    const xdgConfigHome = path.join(tmp, 'xdg-config');
+    const mockSystemctlCalls = [];
+    const timerInstall = unlockManager.installLinuxTimer({
+      xdgConfigHome,
+      intervalMinutes: 15,
+      spawnSync: (cmd, args) => {
+        mockSystemctlCalls.push([cmd, ...args]);
+        return { status: 0, stdout: 'enabled', stderr: '' };
+      },
+    });
+    assert.equal(timerInstall.ok, true);
+    assert.equal(fs.existsSync(timerInstall.servicePath), true);
+    assert.equal(fs.existsSync(timerInstall.timerPath), true);
+    assert.ok(fs.readFileSync(timerInstall.servicePath, 'utf8').includes('unlock.js" patch --quiet'));
+    assert.ok(fs.readFileSync(timerInstall.timerPath, 'utf8').includes('OnUnitActiveSec=15min'));
+
+    const timerStatus = unlockManager.statusLinuxTimer({
+      xdgConfigHome,
+      spawnSync: () => ({ status: 0, stdout: 'active (waiting)', stderr: '' }),
+    });
+    assert.equal(timerStatus.ok, true);
+
+    const timerUninstall = unlockManager.uninstallLinuxTimer({
+      xdgConfigHome,
+      spawnSync: () => ({ status: 0, stdout: '', stderr: '' }),
+    });
+    assert.equal(timerUninstall.removed.length, 2);
+
+    const mockSchtasksCalls = [];
+    const winTaskInstall = unlockManager.installWindowsTask({
+      platform: 'win32',
+      stateDir,
+      intervalMinutes: 12,
+      spawnSync: (cmd, args) => {
+        mockSchtasksCalls.push([cmd, ...args]);
+        return { status: 0, stdout: 'SUCCESS', stderr: '' };
+      },
+    });
+    assert.equal(winTaskInstall.ok, true);
+    assert.equal(fs.existsSync(winTaskInstall.launcherPath), true);
+    assert.ok(fs.readFileSync(winTaskInstall.launcherPath, 'utf8').includes('patch --quiet'));
+    assert.ok(mockSchtasksCalls[0].includes('12'));
+
+    const winTaskUninstall = unlockManager.uninstallWindowsTask({
+      platform: 'win32',
+      stateDir,
+      spawnSync: () => ({ status: 0, stdout: 'SUCCESS', stderr: '' }),
+    });
+    assert.equal(winTaskUninstall.ok, true);
+    assert.equal(fs.existsSync(winTaskInstall.launcherPath), false);
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }
 });
 
-test('Linux Desktop ELF64 full adaptation: official system dir guards, desktop-unlock dispatcher, linux/build-unlocked-app.sh, and linux-unlock.py build-desktop', () => {
+test('Linux Desktop ELF64 full adaptation: official system dir guards, linux/build-unlocked-app.sh, and node unlock.js build-desktop', () => {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ag-linux-desktop-'));
   try {
-    // 1. Official Linux system package path guards (/opt/Antigravity, /usr/share/antigravity, /usr/lib/antigravity)
     assert.equal(guards.isOfficialAntigravityPath('/opt/Antigravity/resources/bin/language_server'), true);
     assert.equal(guards.isOfficialAntigravityPath('/opt/antigravity/antigravity'), true);
     assert.equal(guards.isOfficialAntigravityPath('/usr/share/antigravity/resources/bin/language_server'), true);
@@ -966,7 +1127,6 @@ test('Linux Desktop ELF64 full adaptation: official system dir guards, desktop-u
       /Refusing to apply region unlock official Linux Antigravity installation/
     );
 
-    // 2. Linux Desktop directory resolution & patching via unified desktopUnlock (node unlock.js desktop)
     const fxElf = buildElf64X64PieFixture();
     const homeDir = path.join(tmp, 'home');
     const xdgDataHome = path.join(homeDir, '.local', 'share');
@@ -978,19 +1138,12 @@ test('Linux Desktop ELF64 full adaptation: official system dir guards, desktop-u
     fs.writeFileSync(path.join(fakeSrcDir, 'chrome-sandbox'), 'dummy-sandbox', { mode: 0o755 });
     fs.writeFileSync(path.join(fakeSrcDir, 'resources', 'bin', 'language_server'), fxElf.buf, { mode: 0o755 });
 
-    const preSrc = desktopUnlock.analyzeDesktopRegionUnlock(fakeSrcDir);
-    assert.equal(preSrc.ok, true, preSrc.error);
-    assert.equal(preSrc.format, 'ELF64');
-    assert.equal(preSrc.arch, 'x86-64');
-    assert.equal(preSrc.status, 'unpatched');
-
-    // 3. Test linux/build-unlocked-app.sh end-to-end (cloning, patching, shortcut creation)
     const bashCloneDir = path.join(xdgDataHome, 'Antigravity-Unlocked');
     const env = {
       ...process.env,
       HOME: homeDir,
       XDG_DATA_HOME: xdgDataHome,
-      AG_REGION_LINUX_STATE_DIR: stateDir,
+      AG_REGION_UNLOCK_STATE_DIR: stateDir,
     };
     const rBashBuild = spawnSync(
       'bash',
@@ -1005,7 +1158,6 @@ test('Linux Desktop ELF64 full adaptation: official system dir guards, desktop-u
       { encoding: 'utf8', env }
     );
     assert.equal(rBashBuild.status, 0, rBashBuild.stderr + rBashBuild.stdout);
-    // Source remains unpatched, cloned language_server is patched, desktop launcher created
     assert.equal(desktopUnlock.analyzeDesktopRegionUnlock(fakeSrcDir).status, 'unpatched');
     assert.equal(desktopUnlock.analyzeDesktopRegionUnlock(bashCloneDir).status, 'patched');
     assert.equal(
@@ -1016,30 +1168,28 @@ test('Linux Desktop ELF64 full adaptation: official system dir guards, desktop-u
       assert.equal(fs.existsSync(path.join(bashCloneDir, 'chrome-sandbox')), false);
     }
 
-    // 4. Test python/linux-unlock.py build-desktop + unified unlock.js status on Linux
-    const pyCloneDir = path.join(tmp, 'PyAntigravity-Unlocked');
-    const rPyBuild = spawnSync(
-      'python3',
+    const nodeCloneDir = path.join(tmp, 'NodeAntigravity-Unlocked');
+    const rNodeBuild = spawnSync(
+      process.execPath,
       [
-        path.join(ROOT, 'python', 'linux-unlock.py'),
+        path.join(ROOT, 'unlock.js'),
         'build-desktop',
         '--from',
         fakeSrcDir,
         '--app',
-        pyCloneDir,
+        nodeCloneDir,
         '--json',
       ],
       { encoding: 'utf8', env }
     );
-    assert.equal(rPyBuild.status, 0, rPyBuild.stderr + rPyBuild.stdout);
-    const pyBuildJson = JSON.parse(rPyBuild.stdout);
-    assert.equal(pyBuildJson.ok, true);
-    assert.equal(pyBuildJson.status, 'patched');
-    // Byte-for-byte parity between bash/Node desktop patch and Python build-desktop
+    assert.equal(rNodeBuild.status, 0, rNodeBuild.stderr + rNodeBuild.stdout);
+    const nodeBuildJson = JSON.parse(rNodeBuild.stdout);
+    assert.equal(nodeBuildJson.ok, true);
+    assert.equal(nodeBuildJson.status, 'patched');
     assert.equal(
       Buffer.compare(
         fs.readFileSync(path.join(bashCloneDir, 'resources', 'bin', 'language_server')),
-        fs.readFileSync(path.join(pyCloneDir, 'resources', 'bin', 'language_server'))
+        fs.readFileSync(path.join(nodeCloneDir, 'resources', 'bin', 'language_server'))
       ),
       0
     );
@@ -1055,22 +1205,21 @@ test('Linux Desktop ELF64 full adaptation: official system dir guards, desktop-u
       assert.equal(statusJson.desktopClonedApp.status, 'patched');
     }
 
-    // 5. Test directory-level patch & restore via linux-unlock.py --binary <dir>
     const dirTarget = path.join(tmp, 'PortableDesktop');
     fs.mkdirSync(path.join(dirTarget, 'resources', 'bin'), { recursive: true });
     fs.writeFileSync(path.join(dirTarget, 'resources', 'bin', 'language_server'), fxElf.buf, { mode: 0o755 });
 
     const rDirPatch = spawnSync(
-      'python3',
-      [path.join(ROOT, 'python', 'linux-unlock.py'), 'patch', '--binary', dirTarget, '--json'],
+      process.execPath,
+      [path.join(ROOT, 'unlock.js'), 'patch', '--binary', dirTarget, '--json'],
       { encoding: 'utf8', env }
     );
     assert.equal(rDirPatch.status, 0, rDirPatch.stderr + rDirPatch.stdout);
     assert.equal(desktopUnlock.analyzeDesktopRegionUnlock(dirTarget).status, 'patched');
 
     const rDirRestore = spawnSync(
-      'python3',
-      [path.join(ROOT, 'python', 'linux-unlock.py'), 'restore', '--binary', dirTarget, '--json'],
+      process.execPath,
+      [path.join(ROOT, 'unlock.js'), 'restore', '--binary', dirTarget, '--json'],
       { encoding: 'utf8', env }
     );
     assert.equal(rDirRestore.status, 0, rDirRestore.stderr + rDirRestore.stdout);
@@ -1078,6 +1227,198 @@ test('Linux Desktop ELF64 full adaptation: official system dir guards, desktop-u
       Buffer.compare(fs.readFileSync(path.join(dirTarget, 'resources', 'bin', 'language_server')), fxElf.buf),
       0
     );
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+function buildElf64Arm64PieFixture() {
+  const buf = Buffer.alloc(0x8000, 0);
+  Buffer.from([0x7f, 0x45, 0x4c, 0x46, 2, 1, 1, 0]).copy(buf, 0);
+  buf.writeUInt16LE(3, 16); // ET_DYN (PIE)
+  buf.writeUInt16LE(183, 18); // EM_AARCH64 (ARM64)
+  buf.writeUInt32LE(1, 20);
+  buf.writeBigUInt64LE(0x7000n, 40);
+  buf.writeUInt16LE(64, 52);
+  buf.writeUInt16LE(64, 58);
+  buf.writeUInt16LE(5, 60);
+  buf.writeUInt16LE(4, 62);
+
+  const textOff = 0x1000;
+  const textVA = 0x1000;
+  const goTextOff = 0x1080;
+  const goTextVA = 0x1080;
+
+  const valEntry = 0x100;
+  buf.writeUInt32LE(0x94000080, goTextOff + valEntry);
+  buf.writeUInt32LE(0xd65f03c0, goTextOff + valEntry + 4);
+
+  const chkEntry = 0x300;
+  const { allowedBranch, regionBranch } = populateArm64CheckFreeTierBody(buf, goTextOff + chkEntry);
+
+  const pclnOff = 0x3800;
+  const pclnVA = 0x3800;
+  writeSyntheticGopclntab(
+    buf,
+    pclnOff,
+    0n,
+    [
+      { entryoff: 0x000, name: 'internal/abi.(*RegArgs).Dump' },
+      { entryoff: valEntry, name: 'pkg/authclient.ValidateAndOnboardAccount' },
+      { entryoff: chkEntry, name: 'pkg/authclient.checkFreeTierEligibility' },
+      { entryoff: 0x700, name: 'pkg/authclient.afterFn' },
+    ],
+    0x800,
+    0x04
+  );
+
+  const relaOff = 0x5000;
+  const moddataVA = 0x9000;
+  buf.writeBigUInt64LE(BigInt(moddataVA), relaOff + 0);
+  buf.writeBigUInt64LE(0x403n, relaOff + 8); // R_AARCH64_RELATIVE
+  buf.writeBigInt64LE(BigInt(pclnVA), relaOff + 16);
+  buf.writeBigUInt64LE(BigInt(moddataVA + 0xa0), relaOff + 24);
+  buf.writeBigUInt64LE(0x403n, relaOff + 32);
+  buf.writeBigInt64LE(BigInt(goTextVA), relaOff + 40);
+
+  const shstrOff = 0x6000;
+  const shstr = '\0.text\0.rodata\0.rela.dyn\0.shstrtab\0';
+  buf.write(shstr, shstrOff, 'ascii');
+
+  writeElfSectionHeader(buf, 0x7000 + 0 * 64, { nameOff: 0, type: 0, flags: 0, addr: 0, fileOff: 0, size: 0 });
+  writeElfSectionHeader(buf, 0x7000 + 1 * 64, { nameOff: 1, type: 1, flags: 6, addr: textVA, fileOff: textOff, size: 0x1800 });
+  writeElfSectionHeader(buf, 0x7000 + 2 * 64, { nameOff: 7, type: 1, flags: 2, addr: pclnVA, fileOff: pclnOff, size: 0x1000 });
+  writeElfSectionHeader(buf, 0x7000 + 3 * 64, { nameOff: 15, type: 4, flags: 2, addr: relaOff, fileOff: relaOff, size: 48, entsize: 24 });
+  writeElfSectionHeader(buf, 0x7000 + 4 * 64, { nameOff: 25, type: 3, flags: 0, addr: 0, fileOff: shstrOff, size: shstr.length });
+
+  return { buf, allowedBranch, regionBranch };
+}
+
+test('full cross-platform matrix verification: ELF64 ARM64 PIE, non-PATH Remote SSH node discovery, macOS .app codesign rules, and corrupted_allowed_tiers fail-closed guard', () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ag-full-matrix-'));
+  try {
+    // 1. Linux / WSL2 / Remote SSH ELF64 ARM64 PIE unlock & non-PATH node discovery (~/.vscode-server/bin/*/node)
+    const fxElfArm = buildElf64Arm64PieFixture();
+    const armElfPath = path.join(tmp, 'language_server_linux_arm64');
+    fs.writeFileSync(armElfPath, fxElfArm.buf, { mode: 0o755 });
+
+    const preArm = elfUnlock.analyzeElfRegionUnlock(armElfPath);
+    assert.equal(preArm.ok, true, preArm.error);
+    assert.equal(preArm.format, 'ELF64');
+    assert.equal(preArm.arch, 'arm64');
+    assert.equal(preArm.goTextSource, 'rela_firstmoduledata');
+    assert.equal(preArm.status, 'unpatched');
+
+    // Simulate a bare remote Linux host where `node` is NOT in PATH, only inside ~/.vscode-server/bin/<commit>/node
+    const fakeRemoteHome = path.join(tmp, 'remote-home');
+    const vscodeServerBin = path.join(fakeRemoteHome, '.vscode-server', 'bin', 'commit-abc123');
+    fs.mkdirSync(vscodeServerBin, { recursive: true });
+    fs.symlinkSync(process.execPath, path.join(vscodeServerBin, 'node'));
+
+    const remoteHub = path.join(fakeRemoteHome, '.antigravity-hub-server');
+    const remoteBinDir = path.join(remoteHub, 'bin', '2.40.0-linux-arm64');
+    const remoteLs = path.join(remoteBinDir, 'language_server');
+    fs.mkdirSync(remoteBinDir, { recursive: true });
+
+    const rawScript = `#!/bin/sh
+set -u
+HOME='${fakeRemoteHome}'
+PATH='/bin:/usr/bin'
+agy_root='${remoteHub}'
+agy_bindir='${remoteBinDir}'
+agy_datadir='${remoteHub}/data'
+agy_daemon='${remoteHub}/daemon'
+agy_disc='${remoteHub}/disc'
+agy_bin='${remoteLs}'
+agy_serverpath=''
+agy_fail() { exit 1; }
+agy_install() { cp '${armElfPath}' "$agy_bin" && chmod 755 "$agy_bin"; }
+agy_main() { agy_prepare; }
+
+agy_main; exit $?
+`;
+    // Note: if /usr/bin/node exists on the sandbox VM, hide PATH to empty temp bin with only sh/cp/chmod/mkdir/cat/rm/wc/tr/dirname
+    const minBin = path.join(tmp, 'min-bin');
+    fs.mkdirSync(minBin, { recursive: true });
+    for (const tool of ['sh', 'cp', 'chmod', 'mkdir', 'cat', 'rm', 'wc', 'tr', 'dirname', 'base64']) {
+      for (const sysDir of ['/bin', '/usr/bin']) {
+        const p = path.join(sysDir, tool);
+        if (fs.existsSync(p)) {
+          fs.symlinkSync(p, path.join(minBin, tool));
+          break;
+        }
+      }
+    }
+    const decorated = elfUnlock.decorateBootstrapScript(rawScript.replace("PATH='/bin:/usr/bin'", `PATH='${minBin}'`));
+    const rRemoteSh = spawnSync(path.join(minBin, 'sh'), [], {
+      input: decorated,
+      encoding: 'utf8',
+      env: { HOME: fakeRemoteHome, PATH: minBin },
+    });
+    assert.equal(rRemoteSh.status, 0, rRemoteSh.stderr);
+    assert.equal(rRemoteSh.stdout, '');
+    assert.equal(elfUnlock.analyzeElfRegionUnlock(remoteLs).status, 'patched');
+
+    // 2. macOS .app bundle nested re-signing rules (inner language_server gets `--options runtime`, outer .app never gets `--options runtime` or `--deep`, main binary inode refreshed)
+    const fxMacho = buildMachOArm64Fixture();
+    const srcMacApp = path.join(tmp, 'SourceAntigravity.app');
+    const dstMacApp = path.join(tmp, 'Antigravity-Unlocked.app');
+    fs.mkdirSync(path.join(srcMacApp, 'Contents', 'MacOS'), { recursive: true });
+    fs.mkdirSync(path.join(srcMacApp, 'Contents', 'Resources', 'bin'), { recursive: true });
+    fs.writeFileSync(path.join(srcMacApp, 'Contents', 'MacOS', 'Antigravity'), 'main-macho', { mode: 0o755 });
+    fs.writeFileSync(path.join(srcMacApp, 'Contents', 'Resources', 'bin', 'language_server'), fxMacho.buf, { mode: 0o755 });
+
+    const codesignCalls = [];
+    const mockSpawn = (cmd, args) => {
+      if (cmd === 'codesign') {
+        codesignCalls.push(args);
+        if (args.includes('-dv')) {
+          return { status: 0, stdout: '', stderr: 'Identifier=com.google.antigravity.ls-0123456789abcdef0123456789abcdef01234567\n' };
+        }
+        return { status: 0, stdout: '', stderr: '' };
+      }
+      return spawnSync(cmd, args, { encoding: 'utf8' });
+    };
+
+    const macCloneLs = path.join(dstMacApp, 'Contents', 'Resources', 'bin', 'language_server');
+    const macCloneMain = path.join(dstMacApp, 'Contents', 'MacOS', 'Antigravity');
+    unlockManager.cloneDirectoryPreservePlatform(srcMacApp, dstMacApp, 'linux');
+    const inodeBefore = fs.statSync(macCloneMain).ino;
+
+    const macBatchRes = unlockManager.runBatchPatch({
+      platform: 'darwin',
+      binaries: [dstMacApp],
+      stateDir: path.join(tmp, 'mac-state'),
+      spawnSync: mockSpawn,
+    });
+    assert.equal(macBatchRes.ok, true, JSON.stringify(macBatchRes));
+    assert.equal(macBatchRes.results[0].signed, true);
+    const inodeAfter = fs.statSync(macCloneMain).ino;
+    assert.notEqual(inodeAfter, inodeBefore, 'Main executable inode must be refreshed before re-signing');
+
+    const lsSignCall = codesignCalls.find((a) => a.includes('--sign') && a.includes(macCloneLs));
+    const appSignCall = codesignCalls.find((a) => a.includes('--sign') && a.includes(dstMacApp));
+    assert.ok(lsSignCall, 'inner language_server must be signed');
+    assert.ok(lsSignCall.includes('runtime'), 'inner language_server must include --options runtime');
+    assert.ok(lsSignCall.includes('com.google.antigravity.ls'), '40-hex suffix stripped from codesign identifier');
+    assert.ok(appSignCall, 'outer .app bundle must be signed');
+    assert.equal(appSignCall.includes('runtime'), false, 'outer .app must NOT use --options runtime');
+    assert.equal(appSignCall.includes('--deep'), false, 'outer .app must NOT use --deep');
+
+    // 3. Fail-closed safety fuse: corrupted `allowedTiers` loop immediately aborts across ARM64 & x86-64
+    const corruptedArm = Buffer.from(fxMacho.buf);
+    const armOff26 = ((fxMacho.allowedBranch - 0x10) - fxMacho.allowedBranch) / 4;
+    corruptedArm.writeUInt32LE((0x14000000 | (armOff26 & 0x03ffffff)) >>> 0, fxMacho.allowedBranch);
+    const badArmRes = machoUnlock.analyzeRegionUnlock(corruptedArm);
+    assert.equal(badArmRes.ok, false);
+    assert.equal(badArmRes.status, 'corrupted_allowed_tiers');
+
+    const fxPeX64 = buildPe64Fixture({ arch: 'x86-64' });
+    const corruptedX64 = Buffer.from(fxPeX64.buf);
+    corruptedX64[fxPeX64.allowedOffset] = 0xeb; // tamper jne -> jmp in allowedTiers
+    const badX64Res = peUnlock.analyzePeRegionUnlock(corruptedX64);
+    assert.equal(badX64Res.ok, false);
+    assert.equal(badX64Res.status, 'corrupted_allowed_tiers');
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }

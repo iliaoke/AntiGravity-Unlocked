@@ -1,7 +1,7 @@
 {
   "name": "antigravity-region-unlock",
-  "version": "1.1.0",
-  "description": "Standalone zero-dependency multi-client country/region restriction unlocker for Windows 11, macOS & Linux (Desktop / agy CLI / VSCode Extension / Linux & WSL Hub / Remote SSH)",
+  "version": "1.2.0",
+  "description": "Pure Node.js zero-dependency multi-client country/region restriction unlocker for Windows 11, macOS & Linux (Desktop / agy CLI / VSCode Extension / Linux & WSL2 Hub / Remote SSH)",
   "engines": {
     "node": ">=18.18.0"
   },
@@ -10,6 +10,9 @@
   },
   "scripts": {
     "status": "node unlock.js status",
+    "patch": "node unlock.js patch",
+    "restore": "node unlock.js restore",
+    "build:desktop": "node unlock.js build-desktop",
     "unlock:cli": "node scripts/cli-unlock.js --apply",
     "unlock:vscode": "node scripts/vscode-unlock.js --apply",
     "unlock:desktop": "bash macos/build-unlocked-app.sh",
@@ -21,6 +24,7 @@
   "keywords": [
     "antigravity",
     "region-unlock",
+    "nodejs",
     "windows11",
     "pe64",
     "mach-o",

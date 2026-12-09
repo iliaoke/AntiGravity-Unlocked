@@ -2,6 +2,8 @@
 
 [English](README.md) | **简体中文**
 
+求Stars！！！
+
 面向 Google Antigravity 全客户端的跨平台国家/地区限制解锁工具，全面覆盖 **桌面端**、**`agy` CLI**、**VSCode 扩展后端** 以及 **Remote SSH / WSL2 服务端**。工具通过自适应二进制指令特征匹配定位并处理地区校验分支（不硬编码版本哈希或固定偏移），在三大桌面操作系统上统一采用“原版只读保护、输出独立副本”的安全机制，且仅依赖 Node.js（`>= 18.18.0`）内置模块或 Python 3 标准库，支持 **Windows 11 (`x86-64` & `ARM64` PE32+)**、**macOS (`ARM64` Mach-O)** 与 **Linux / WSL2 (`x86-64` & `arm64` ELF64)**。
 
 本项目最初分离自 [cli117/antigravity-hakimi](https://github.com/cli117/antigravity-hakimi) 的地区解锁核心并扩展了全平台适配，仅专注纯净的地区限制处理，不含界面注入、代理修改或其他附加改动。

@@ -277,13 +277,13 @@ Official system package directories (`/opt/Antigravity`, `/opt/antigravity`, `/u
 
 ```mermaid
 flowchart TD
-    subgraph S1["1. Client Surfaces & Read-Only Safety"]
+    subgraph S1["1. Client Surfaces and Read-Only Safety"]
         D["Desktop App (Windows 11 / macOS / Linux)"] -->|"Read-only clone to isolated copy"| LS["Cloned language_server / language_server.exe"]
         D -.->|"Optional --with-remote-ssh"| ASAR["Inject hook into dist/remote/bootstrapScript.js"]
-        C["agy CLI / VSCode Extension / WSL2 & Remote SSH"] -->|"SHA-256 backup (.orig & manifest.json)"| BIN["Target agy / language_server binary"]
+        C["agy CLI / VSCode Extension / WSL2 and Remote SSH"] -->|"SHA-256 backup (.orig & manifest.json)"| BIN["Target agy / language_server binary"]
     end
 
-    subgraph S2["2. Binary Container & Go Symbol Resolution"]
+    subgraph S2["2. Binary Container and Go Symbol Resolution"]
         LS --> PARSE["Parse 64-bit Header: PE32+ / Mach-O / ELF64"]
         BIN --> PARSE
         PARSE --> PCLN["Scan Go .gopclntab Symbol Table"]
@@ -298,7 +298,7 @@ flowchart TD
         INEL -->|"x86-64: jne -> nop + jmp  |  ARM64: b.ne -> b"| PATCH["Single-Branch Unconditional Bypass"]
     end
 
-    subgraph S4["4. Verification & Platform Finalization"]
+    subgraph S4["4. Verification and Platform Finalization"]
         PATCH --> VERIFY["In-memory re-analysis & branch offset verification"]
         VERIFY -->|"Windows 11 PE32+"| FIN_WIN["Strip stale Authenticode & recalculate PE CheckSum"]
         VERIFY -->|"macOS ARM64 Mach-O"| FIN_MAC["Atomic mv (refresh inode) & ad-hoc codesign"]

@@ -280,7 +280,7 @@ flowchart TD
     subgraph S1["1. 客户端入口与原版只读保护"]
         D["桌面端 (Windows 11 / macOS / Linux)"] -->|"原版只读保护，克隆至独立副本"| LS["副本内 language_server / language_server.exe"]
         D -.->|"可选 --with-remote-ssh"| ASAR["向副本 app.asar 注入远端自动解锁钩子"]
-        C["agy CLI / VSCode 扩展 / WSL2 & Remote SSH"] -->|"生成原始 SHA-256 备份 (.orig 与 manifest.json)"| BIN["目标 agy / language_server 二进制"]
+        C["agy CLI / VSCode 扩展 / WSL2 与 Remote SSH"] -->|"生成原始 SHA-256 备份 (.orig 与 manifest.json)"| BIN["目标 agy / language_server 二进制"]
     end
 
     subgraph S2["2. 跨平台容器与 Go 符号表解析"]

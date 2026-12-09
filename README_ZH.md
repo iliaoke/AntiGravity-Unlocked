@@ -40,9 +40,13 @@
 
 ## Windows 11 使用指南（修补与还原）
 
+<details>
+<summary><strong>点击展开 Windows 11 详细步骤（一键操作 / 桌面端 / <code>agy</code> CLI / VSCode 扩展）</strong></summary>
+
 在 Windows 11 上修改或还原 `agy.exe` 与 VSCode 扩展前，请先关闭正在运行的 VSCode 与 `agy` 终端窗口，避免进程占用导致 `.exe` 文件被系统锁定。
 
-### 1. 全客户端一键操作（推荐）
+<details>
+<summary><strong>1. 全客户端一键操作（推荐）</strong></summary>
 
 ```powershell
 # 查看所有客户端当前状态及运行中 PID
@@ -63,7 +67,10 @@ node unlock.js task-status
 node unlock.js uninstall-task
 ```
 
-### 2. 桌面端 (`%LOCALAPPDATA%\Programs\Antigravity-Unlocked`)
+</details>
+
+<details>
+<summary><strong>2. 桌面端 (<code>%LOCALAPPDATA%\Programs\Antigravity-Unlocked</code>)</strong></summary>
 
 原版官方目录（`%LOCALAPPDATA%\Programs\Antigravity` 或 `%ProgramFiles%\Antigravity`）全程只读保护、不做任何修改，脚本会克隆出独立副本并修补其中的 `resources\bin\language_server.exe`。
 
@@ -86,7 +93,10 @@ node unlock.js uninstall-task
   Remove-Item (Join-Path ([Environment]::GetFolderPath("Desktop")) "Antigravity Unlocked.lnk") -Force -ErrorAction SilentlyContinue
   ```
 
-### 3. `agy` CLI (`%LOCALAPPDATA%\agy\bin\agy.exe`)
+</details>
+
+<details>
+<summary><strong>3. <code>agy</code> CLI (<code>%LOCALAPPDATA%\agy\bin\agy.exe</code>)</strong></summary>
 
 - **修补**：
   ```powershell
@@ -101,7 +111,10 @@ node unlock.js uninstall-task
   node unlock.js restore --binary "$env:LOCALAPPDATA\agy\bin\agy.exe"
   ```
 
-### 4. VSCode 扩展后端 (`%USERPROFILE%\.gemini\bin\agy.exe`)
+</details>
+
+<details>
+<summary><strong>4. VSCode 扩展后端 (<code>%USERPROFILE%\.gemini\bin\agy.exe</code>)</strong></summary>
 
 - **修补**（完成后重载 VSCode 窗口生效）：
   ```powershell
@@ -116,11 +129,19 @@ node unlock.js uninstall-task
   node unlock.js restore --binary "$env:USERPROFILE\.gemini\bin\agy.exe"
   ```
 
+</details>
+
+</details>
+
 ## macOS 使用指南（修补与还原）
+
+<details>
+<summary><strong>点击展开 macOS 详细步骤（桌面端 / <code>agy</code> CLI / VSCode 扩展）</strong></summary>
 
 macOS 支持 Apple Silicon（`ARM64` Mach-O）。`node unlock.js restore` 在还原 Mach-O 可执行文件时会自动采用“先写入同目录临时文件再原子 `rename` 替换”的方式分配全新 inode，保留 Google 原始签名的同时避免 macOS 内核签名缓存（`cs_blob`）引发 `SIGKILL`。
 
-### 1. 桌面端 (`/Applications/Antigravity-Unlocked.app`)
+<details>
+<summary><strong>1. 桌面端 (<code>/Applications/Antigravity-Unlocked.app</code>)</strong></summary>
 
 官方 `/Applications/Antigravity.app` 全程受只读保护，工具会克隆出独立 `.app` 副本、修补 `Contents/Resources/bin/language_server` 并完成 `codesign` 重签名。
 
@@ -143,7 +164,10 @@ macOS 支持 Apple Silicon（`ARM64` Mach-O）。`node unlock.js restore` 在还
   rm -rf /Applications/Antigravity-Unlocked.app
   ```
 
-### 2. `agy` CLI（`~/.local/bin/agy` 或 Homebrew Cask `antigravity-cli`）
+</details>
+
+<details>
+<summary><strong>2. <code>agy</code> CLI（<code>~/.local/bin/agy</code> 或 Homebrew Cask <code>antigravity-cli</code>）</strong></summary>
 
 - **修补**：
   ```bash
@@ -159,7 +183,10 @@ macOS 支持 Apple Silicon（`ARM64` Mach-O）。`node unlock.js restore` 在还
   brew reinstall --cask antigravity-cli
   ```
 
-### 3. VSCode 扩展后端 (`~/.gemini/bin/agy`)
+</details>
+
+<details>
+<summary><strong>3. VSCode 扩展后端 (<code>~/.gemini/bin/agy</code>)</strong></summary>
 
 - **修补**（完成后重载 VSCode 窗口生效）：
   ```bash
@@ -174,11 +201,19 @@ macOS 支持 Apple Silicon（`ARM64` Mach-O）。`node unlock.js restore` 在还
   # 若未留备份，也可删除 ~/.gemini/bin/agy 后重启 VSCode 让扩展自动重新下载原版
   ```
 
+</details>
+
+</details>
+
 ## Linux 与 WSL2 使用指南（修补与还原）
+
+<details>
+<summary><strong>点击展开 Linux 与 WSL2 详细步骤（一键操作 / 桌面端 / <code>agy</code> CLI / VSCode 扩展 / Remote SSH &amp; WSL2）</strong></summary>
 
 覆盖原生 Linux 图形桌面端（`/opt/Antigravity`、`/usr/share/antigravity` 或 `.tar.gz` 解压目录）、`agy` CLI、VSCode 扩展、Remote SSH 远端服务器（`~/.antigravity-hub-server/bin/*/language_server`）以及 Windows 11 桌面端在 WSL2 发行版内安装的后端（`~/.antigravity-server/bin/*/language_server`）。
 
-### 1. 全客户端一键操作（推荐）
+<details>
+<summary><strong>1. 全客户端一键操作（推荐）</strong></summary>
 
 ```bash
 # 查看本机桌面端副本、agy CLI、VSCode 扩展与 Hub/WSL2 language_server 状态及运行 PID
@@ -201,7 +236,10 @@ node unlock.js timer-status
 node unlock.js uninstall-timer
 ```
 
-### 2. 桌面端 (`~/.local/share/Antigravity-Unlocked`)
+</details>
+
+<details>
+<summary><strong>2. 桌面端 (<code>~/.local/share/Antigravity-Unlocked</code>)</strong></summary>
 
 官方系统安装目录（`/opt/Antigravity`、`/opt/antigravity`、`/usr/share/antigravity`、`/usr/lib/antigravity`）全程只读保护，既无需 `sudo` 权限，也不会与 `apt` / `dnf` 系统包升级产生冲突。构建工具会自动探测官方目录、克隆到用户空间副本、适配非特权 `userns` 沙箱并修补 `resources/bin/language_server`。
 
@@ -225,7 +263,10 @@ node unlock.js uninstall-timer
   rm -f "${XDG_DATA_HOME:-$HOME/.local/share}/applications/antigravity-unlocked.desktop"
   ```
 
-### 3. `agy` CLI (`~/.local/bin/agy`)
+</details>
+
+<details>
+<summary><strong>3. <code>agy</code> CLI (<code>~/.local/bin/agy</code>)</strong></summary>
 
 - **修补**：
   ```bash
@@ -239,7 +280,10 @@ node unlock.js uninstall-timer
   node unlock.js restore --binary ~/.local/bin/agy
   ```
 
-### 4. VSCode 扩展后端 (`~/.gemini/bin/agy`)
+</details>
+
+<details>
+<summary><strong>4. VSCode 扩展后端 (<code>~/.gemini/bin/agy</code>)</strong></summary>
 
 - **修补**：
   ```bash
@@ -252,7 +296,10 @@ node unlock.js uninstall-timer
   node unlock.js restore --binary ~/.gemini/bin/agy
   ```
 
-### 5. Remote SSH Hub 与 WSL2 `language_server`
+</details>
+
+<details>
+<summary><strong>5. Remote SSH Hub 与 WSL2 <code>language_server</code></strong></summary>
 
 - **修补**（完成后重启会话或重连 SSH / WSL2 生效）：
   ```bash
@@ -268,6 +315,10 @@ node unlock.js uninstall-timer
   node unlock.js restore
   node unlock.js restore --binary ~/.antigravity-server/bin/<版本号>/language_server
   ```
+
+</details>
+
+</details>
 
 ## 常用高级调试与校验命令
 

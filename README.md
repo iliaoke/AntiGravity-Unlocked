@@ -38,9 +38,13 @@ Before running the platform-specific commands below, complete these setup steps:
 
 ## Windows 11 Guide (Patch & Restore)
 
+<details>
+<summary><strong>Click to expand Windows 11 instructions (All-in-One / Desktop / <code>agy</code> CLI / VSCode Extension)</strong></summary>
+
 Before patching or restoring `agy.exe` or the VSCode extension backend on Windows 11, close any running VSCode windows and `agy` terminal sessions so Windows does not lock the `.exe` files.
 
-### 1. All-in-One Operations (Recommended)
+<details>
+<summary><strong>1. All-in-One Operations (Recommended)</strong></summary>
 
 ```powershell
 # Read-only status and running PID check across all installed clients
@@ -61,7 +65,10 @@ node unlock.js task-status
 node unlock.js uninstall-task
 ```
 
-### 2. Desktop App (`%LOCALAPPDATA%\Programs\Antigravity-Unlocked`)
+</details>
+
+<details>
+<summary><strong>2. Desktop App (<code>%LOCALAPPDATA%\Programs\Antigravity-Unlocked</code>)</strong></summary>
 
 The official installation directory (`%LOCALAPPDATA%\Programs\Antigravity` or `%ProgramFiles%\Antigravity`) is strictly read-only protected and never modified. The builder clones an isolated copy and patches `resources\bin\language_server.exe` inside the clone.
 
@@ -84,7 +91,10 @@ The official installation directory (`%LOCALAPPDATA%\Programs\Antigravity` or `%
   Remove-Item (Join-Path ([Environment]::GetFolderPath("Desktop")) "Antigravity Unlocked.lnk") -Force -ErrorAction SilentlyContinue
   ```
 
-### 3. `agy` CLI (`%LOCALAPPDATA%\agy\bin\agy.exe`)
+</details>
+
+<details>
+<summary><strong>3. <code>agy</code> CLI (<code>%LOCALAPPDATA%\agy\bin\agy.exe</code>)</strong></summary>
 
 - **Patch**:
   ```powershell
@@ -99,7 +109,10 @@ The official installation directory (`%LOCALAPPDATA%\Programs\Antigravity` or `%
   node unlock.js restore --binary "$env:LOCALAPPDATA\agy\bin\agy.exe"
   ```
 
-### 4. VSCode Extension Backend (`%USERPROFILE%\.gemini\bin\agy.exe`)
+</details>
+
+<details>
+<summary><strong>4. VSCode Extension Backend (<code>%USERPROFILE%\.gemini\bin\agy.exe</code>)</strong></summary>
 
 - **Patch** (reload the VSCode window afterward to apply):
   ```powershell
@@ -114,11 +127,19 @@ The official installation directory (`%LOCALAPPDATA%\Programs\Antigravity` or `%
   node unlock.js restore --binary "$env:USERPROFILE\.gemini\bin\agy.exe"
   ```
 
+</details>
+
+</details>
+
 ## macOS Guide (Patch & Restore)
+
+<details>
+<summary><strong>Click to expand macOS instructions (Desktop / <code>agy</code> CLI / VSCode Extension)</strong></summary>
 
 macOS support targets Apple Silicon (`ARM64` Mach-O). `node unlock.js restore` writes restored binaries to a temporary sibling file and atomically replaces the target via `rename` so macOS allocates a fresh inode—preserving Google's original signature and avoiding kernel `cs_blob` cache mismatches (`SIGKILL`).
 
-### 1. Desktop App (`/Applications/Antigravity-Unlocked.app`)
+<details>
+<summary><strong>1. Desktop App (<code>/Applications/Antigravity-Unlocked.app</code>)</strong></summary>
 
 The official `/Applications/Antigravity.app` bundle is read-only protected. The builder clones an independent `.app` bundle, patches `Contents/Resources/bin/language_server`, and re-signs the copy with `codesign`.
 
@@ -141,7 +162,10 @@ The official `/Applications/Antigravity.app` bundle is read-only protected. The 
   rm -rf /Applications/Antigravity-Unlocked.app
   ```
 
-### 2. `agy` CLI (`~/.local/bin/agy` or Homebrew Cask `antigravity-cli`)
+</details>
+
+<details>
+<summary><strong>2. <code>agy</code> CLI (<code>~/.local/bin/agy</code> or Homebrew Cask <code>antigravity-cli</code>)</strong></summary>
 
 - **Patch**:
   ```bash
@@ -157,7 +181,10 @@ The official `/Applications/Antigravity.app` bundle is read-only protected. The 
   brew reinstall --cask antigravity-cli
   ```
 
-### 3. VSCode Extension Backend (`~/.gemini/bin/agy`)
+</details>
+
+<details>
+<summary><strong>3. VSCode Extension Backend (<code>~/.gemini/bin/agy</code>)</strong></summary>
 
 - **Patch** (reload the VSCode window afterward to apply):
   ```bash
@@ -172,11 +199,19 @@ The official `/Applications/Antigravity.app` bundle is read-only protected. The 
   # Alternatively, delete ~/.gemini/bin/agy and restart VSCode to let the extension re-fetch the official binary
   ```
 
+</details>
+
+</details>
+
 ## Linux & WSL2 Guide (Patch & Restore)
+
+<details>
+<summary><strong>Click to expand Linux &amp; WSL2 instructions (All-in-One / Desktop / <code>agy</code> CLI / VSCode Extension / Remote SSH &amp; WSL2)</strong></summary>
 
 Covers native Linux Desktop installations (`/opt/Antigravity`, `/usr/share/antigravity`, or extracted `.tar.gz` bundles), `agy` CLI, VSCode Extension, Remote SSH servers (`~/.antigravity-hub-server/bin/*/language_server`), and WSL2 headless backends provisioned by the Windows 11 Desktop client (`~/.antigravity-server/bin/*/language_server`).
 
-### 1. All-in-One Operations (Recommended)
+<details>
+<summary><strong>1. All-in-One Operations (Recommended)</strong></summary>
 
 ```bash
 # Inspect status and running PIDs across Desktop clone, agy CLI, VSCode extension, and Hub/WSL2 language_server
@@ -199,7 +234,10 @@ node unlock.js timer-status
 node unlock.js uninstall-timer
 ```
 
-### 2. Desktop App (`~/.local/share/Antigravity-Unlocked`)
+</details>
+
+<details>
+<summary><strong>2. Desktop App (<code>~/.local/share/Antigravity-Unlocked</code>)</strong></summary>
 
 Official system package directories (`/opt/Antigravity`, `/opt/antigravity`, `/usr/share/antigravity`, `/usr/lib/antigravity`) are read-only protected so system `apt`/`dnf` packages stay intact and no `sudo` privileges are needed. The builder clones an isolated user-space copy, adjusts `chrome-sandbox` for unprivileged userns sandboxing, and patches `resources/bin/language_server`.
 
@@ -223,7 +261,10 @@ Official system package directories (`/opt/Antigravity`, `/opt/antigravity`, `/u
   rm -f "${XDG_DATA_HOME:-$HOME/.local/share}/applications/antigravity-unlocked.desktop"
   ```
 
-### 3. `agy` CLI (`~/.local/bin/agy`)
+</details>
+
+<details>
+<summary><strong>3. <code>agy</code> CLI (<code>~/.local/bin/agy</code>)</strong></summary>
 
 - **Patch**:
   ```bash
@@ -237,7 +278,10 @@ Official system package directories (`/opt/Antigravity`, `/opt/antigravity`, `/u
   node unlock.js restore --binary ~/.local/bin/agy
   ```
 
-### 4. VSCode Extension Backend (`~/.gemini/bin/agy`)
+</details>
+
+<details>
+<summary><strong>4. VSCode Extension Backend (<code>~/.gemini/bin/agy</code>)</strong></summary>
 
 - **Patch**:
   ```bash
@@ -250,7 +294,10 @@ Official system package directories (`/opt/Antigravity`, `/opt/antigravity`, `/u
   node unlock.js restore --binary ~/.gemini/bin/agy
   ```
 
-### 5. Remote SSH Hub & WSL2 `language_server`
+</details>
+
+<details>
+<summary><strong>5. Remote SSH Hub &amp; WSL2 <code>language_server</code></strong></summary>
 
 - **Patch** (restart the session or reconnect SSH / WSL2 afterward to apply):
   ```bash
@@ -266,6 +313,10 @@ Official system package directories (`/opt/Antigravity`, `/opt/antigravity`, `/u
   node unlock.js restore
   node unlock.js restore --binary ~/.antigravity-server/bin/<version>/language_server
   ```
+
+</details>
+
+</details>
 
 ## Diagnostics & Verification Commands
 

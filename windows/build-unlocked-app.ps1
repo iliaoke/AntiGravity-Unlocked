@@ -1,0 +1,372 @@
+﻿#Requires -Version 5.1
+<#
+.SYNOPSIS
+  Windows 11 (x64 & ARM64) Antigravity Desktop isolated region-unlocked copy builder.
+#>
+
+[CmdletBinding()]
+param(
+    [string]$From = "",
+    [string]$App = "",
+    [switch]$WithRemoteSsh,
+    [switch]$SelfSign,
+    [string]$CertThumbprint = "",
+    [switch]$CreateShortcut,
+    [switch]$StageOnly,
+    [switch]$NoOverwrite,
+    [Alias("h")]
+    [switch]$Help
+)
+
+$ErrorActionPreference = "Stop"
+Set-StrictMode -Version Latest
+
+$ScriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
+$RootDir = (Resolve-Path (Join-Path $ScriptDir "..")).Path
+
+function Show-Usage {
+    $lines = @(
+        "用法: powershell -ExecutionPolicy Bypass -File .\windows\build-unlocked-app.ps1 [选项]",
+        "",
+        "选项:",
+        "  -From <path>            指定只读官方源目录（默认自动探测 %LOCALAPPDATA%\Programs\Antigravity 或 %ProgramFiles%\Antigravity）",
+        "  -App <path>             指定输出独立目录（默认: %LOCALAPPDATA%\Programs\Antigravity-Unlocked；严禁指向官方安装目录）",
+        "  -WithRemoteSsh          可选：向副本 app.asar 注入 Remote SSH 远端 Linux 自动地区解锁钩子并同步 Antigravity.exe 摘要",
+        "  -SelfSign               可选：自动创建或复用当前用户自签名证书执行 Authenticode 签名",
+        "  -CertThumbprint <sha1>  可选：使用指定证书指纹执行 Authenticode 签名",
+        "  -CreateShortcut         可选：在当前用户桌面创建 Antigravity Unlocked 快捷方式",
+        "  -StageOnly              仅在临时目录完成构建与校验，不写入最终目录",
+        "  -NoOverwrite            目标目录已存在时不覆盖",
+        "  -Help                   显示本帮助信息"
+    )
+    foreach ($line in $lines) {
+        Write-Host $line
+    }
+}
+
+if ($Help) {
+    Show-Usage
+    exit 0
+}
+
+function Test-OfficialWindowsInstallPath {
+    param([string]$CandidatePath)
+    if ([string]::IsNullOrWhiteSpace($CandidatePath)) { return $false }
+    $full = [System.IO.Path]::GetFullPath($CandidatePath).TrimEnd('\', '/').ToLowerInvariant().Replace('\', '/')
+    $officialNames = @('antigravity', 'antigravity.orig', 'antigravity ide', 'antigravity ide.orig')
+
+    $parts = @($full.Split('/') | Where-Object { $_ -ne '' })
+    for ($i = 0; $i -lt $parts.Count; $i++) {
+        if (
+            ($i + 3 -lt $parts.Count) -and
+            ($parts[$i] -eq 'appdata') -and
+            ($parts[$i + 1] -eq 'local') -and
+            ($parts[$i + 2] -eq 'programs') -and
+            ($officialNames -contains $parts[$i + 3])
+        ) {
+            return $true
+        }
+        if (
+            ($i + 1 -lt $parts.Count) -and
+            (($parts[$i] -eq 'program files') -or ($parts[$i] -eq 'program files (x86)')) -and
+            ($officialNames -contains $parts[$i + 1])
+        ) {
+            return $true
+        }
+    }
+
+    $roots = @()
+    if ($env:LOCALAPPDATA) {
+        $roots += ([System.IO.Path]::GetFullPath((Join-Path $env:LOCALAPPDATA "Programs")).TrimEnd('\', '/').ToLowerInvariant().Replace('\', '/'))
+    }
+    if ($env:ProgramFiles) {
+        $roots += ([System.IO.Path]::GetFullPath($env:ProgramFiles).TrimEnd('\', '/').ToLowerInvariant().Replace('\', '/'))
+    }
+    $pf86 = [Environment]::GetEnvironmentVariable("ProgramFiles(x86)")
+    if ($pf86) {
+        $roots += ([System.IO.Path]::GetFullPath($pf86).TrimEnd('\', '/').ToLowerInvariant().Replace('\', '/'))
+    }
+
+    foreach ($r in $roots) {
+        foreach ($n in $officialNames) {
+            $cand = "$r/$n"
+            if (($full -eq $cand) -or $full.StartsWith("$cand/")) {
+                return $true
+            }
+        }
+    }
+    return $false
+}
+
+function Resolve-PythonRunner {
+    foreach ($name in @("python", "py", "python3")) {
+        $cmd = Get-Command $name -ErrorAction SilentlyContinue
+        if (-not $cmd) { continue }
+        $src = $cmd.Source
+        if (-not $src) { continue }
+        try {
+            if ($name -eq "py") {
+                & $src -3 -c "import sys; sys.exit(0 if sys.version_info[0] >= 3 else 1)" *> $null
+                if ($LASTEXITCODE -eq 0) {
+                    return @{ Exe = $src; Prefix = @("-3") }
+                }
+            } else {
+                & $src -c "import sys; sys.exit(0 if sys.version_info[0] >= 3 else 1)" *> $null
+                if ($LASTEXITCODE -eq 0) {
+                    return @{ Exe = $src; Prefix = @() }
+                }
+            }
+        } catch {
+            continue
+        }
+    }
+    return $null
+}
+
+function Resolve-SourceAppDir {
+    param([string]$RequestedFrom)
+    if (-not [string]::IsNullOrWhiteSpace($RequestedFrom)) {
+        return [System.IO.Path]::GetFullPath($RequestedFrom)
+    }
+    $candidates = @()
+    if ($env:LOCALAPPDATA) {
+        $candidates += (Join-Path $env:LOCALAPPDATA "Programs\Antigravity.orig")
+        $candidates += (Join-Path $env:LOCALAPPDATA "Programs\Antigravity")
+        $candidates += (Join-Path $env:LOCALAPPDATA "Programs\antigravity")
+    }
+    if ($env:ProgramFiles) {
+        $candidates += (Join-Path $env:ProgramFiles "Antigravity.orig")
+        $candidates += (Join-Path $env:ProgramFiles "Antigravity")
+    }
+    $pf86 = [Environment]::GetEnvironmentVariable("ProgramFiles(x86)")
+    if ($pf86) {
+        $candidates += (Join-Path $pf86 "Antigravity.orig")
+        $candidates += (Join-Path $pf86 "Antigravity")
+    }
+    foreach ($c in $candidates) {
+        if (Test-Path -LiteralPath $c -PathType Container) {
+            return [System.IO.Path]::GetFullPath($c)
+        }
+    }
+    throw "未找到官方 Antigravity 桌面安装目录，请通过 -From <path> 手动指定。"
+}
+
+function Find-LanguageServerInAppDir {
+    param([string]$AppDir)
+    $relCandidates = @(
+        "resources\bin\language_server.exe",
+        "resources\bin\language_server_windows_x64.exe",
+        "resources\bin\language_server_windows_arm64.exe",
+        "resources\app\extensions\antigravity\bin\language_server.exe",
+        "resources\app\extensions\antigravity\bin\language_server_windows_x64.exe",
+        "resources\app\extensions\antigravity\bin\language_server_windows_arm64.exe"
+    )
+    foreach ($rel in $relCandidates) {
+        $p = Join-Path $AppDir $rel
+        if (Test-Path -LiteralPath $p -PathType Leaf) {
+            return $p
+        }
+    }
+    return $null
+}
+
+function Stop-ProcessesUnderDirectory {
+    param([string]$TargetDir)
+    if (-not (Test-Path -LiteralPath $TargetDir)) { return }
+    $prefix = ([System.IO.Path]::GetFullPath($TargetDir).TrimEnd('\') + '\').ToLowerInvariant()
+    try {
+        $procs = @(Get-CimInstance Win32_Process -ErrorAction SilentlyContinue | Where-Object {
+            $_.ExecutablePath -and $_.ExecutablePath.ToLowerInvariant().StartsWith($prefix)
+        })
+        foreach ($proc in $procs) {
+            Write-Host "==> 正在停止旧副本进程: $($proc.Name) (PID $($proc.ProcessId))"
+            Stop-Process -Id $proc.ProcessId -Force -ErrorAction SilentlyContinue
+        }
+        if ($procs.Count -gt 0) { Start-Sleep -Milliseconds 600 }
+    } catch {
+        # Ignore WMI/CIM permission restrictions
+    }
+}
+
+function Copy-DirectoryFast {
+    param([string]$SourceDir, [string]$DestDir)
+    New-Item -ItemType Directory -Path $DestDir -Force | Out-Null
+    $robocopyCmd = Get-Command robocopy.exe -ErrorAction SilentlyContinue
+    if ($robocopyCmd) {
+        & $robocopyCmd.Source $SourceDir $DestDir /E /COPY:DAT /R:2 /W:1 /NFL /NDL /NJH /NJS /NP | Out-Null
+        $rc = $LASTEXITCODE
+        $global:LASTEXITCODE = 0
+        if ($rc -ge 8) {
+            throw "robocopy 克隆失败 (exit code: $rc)"
+        }
+    } else {
+        Get-ChildItem -LiteralPath $SourceDir -Force | Copy-Item -Destination $DestDir -Recurse -Force
+    }
+}
+
+if ([string]::IsNullOrWhiteSpace($App)) {
+    $userHome = if ($env:USERPROFILE) { $env:USERPROFILE } else { $HOME }
+    $localBase = if ($env:LOCALAPPDATA) { $env:LOCALAPPDATA } else { Join-Path $userHome "AppData\Local" }
+    $App = Join-Path $localBase "Programs\Antigravity-Unlocked"
+}
+$App = [System.IO.Path]::GetFullPath($App)
+
+if (Test-OfficialWindowsInstallPath -CandidatePath $App) {
+    throw "安全拦截：严禁将输出目录 -App 指向官方 Antigravity 安装目录 ($App)！"
+}
+
+$NodeCmd = Get-Command node -ErrorAction SilentlyContinue
+$PyRunner = Resolve-PythonRunner
+
+if ((-not $NodeCmd) -and (-not $PyRunner)) {
+    throw "未检测到可用的 Node.js (node) 或 Python 3，请先安装其中任意一个运行环境。"
+}
+if ($WithRemoteSsh -and (-not $NodeCmd)) {
+    throw "-WithRemoteSsh 需要安装 Node.js 环境以重打包 app.asar。"
+}
+
+if ((-not $StageOnly) -and (Test-Path -LiteralPath $App) -and $NoOverwrite) {
+    throw "输出目录已存在: $App （已指定 -NoOverwrite）"
+}
+
+$Src = Resolve-SourceAppDir -RequestedFrom $From
+if (-not (Test-Path -LiteralPath $Src -PathType Container)) {
+    throw "找不到只读官方源目录: $Src"
+}
+$SrcLs = Find-LanguageServerInAppDir -AppDir $Src
+if (-not $SrcLs) {
+    throw "源目录缺少 resources\bin\language_server.exe: $Src"
+}
+
+$AppParent = Split-Path -Parent $App
+if (-not $StageOnly) {
+    if ($AppParent -and (-not (Test-Path -LiteralPath $AppParent))) {
+        New-Item -ItemType Directory -Path $AppParent -Force | Out-Null
+    }
+    $StageBase = if ($AppParent) { $AppParent } else { [System.IO.Path]::GetTempPath() }
+} else {
+    $StageBase = [System.IO.Path]::GetTempPath()
+}
+
+$WorkRoot = Join-Path $StageBase (".ag-win-stage-" + [System.Guid]::NewGuid().ToString("N").Substring(0, 8))
+$StageDir = Join-Path $WorkRoot (Split-Path -Leaf $App)
+
+try {
+    Write-Host "==> 只读克隆 $Src -> $StageDir"
+    Copy-DirectoryFast -SourceDir $Src -DestDir $StageDir
+
+    $StageLs = Find-LanguageServerInAppDir -AppDir $StageDir
+    if (-not $StageLs) {
+        throw "克隆副本中未找到 language_server.exe"
+    }
+
+    $lsItem = Get-Item -LiteralPath $StageLs -Force
+    if ($lsItem.IsReadOnly) { $lsItem.IsReadOnly = $false }
+
+    Write-Host "==> [1/2] 修补桌面端 language_server.exe 地区限制分支"
+    if ($NodeCmd) {
+        & $NodeCmd.Source (Join-Path $RootDir "unlock.js") desktop --apply $StageLs
+        if ($LASTEXITCODE -ne 0) { throw "Node.js 修补 language_server.exe 失败" }
+    } else {
+        $pyArgs = @() + $PyRunner.Prefix + @((Join-Path $RootDir "python\agy-patch.py"), "--binary", $StageLs, "--in-place")
+        & $PyRunner.Exe @pyArgs
+        if ($LASTEXITCODE -ne 0) { throw "Python 修补 language_server.exe 失败" }
+    }
+
+    $StageMainExe = Join-Path $StageDir "Antigravity.exe"
+    if ($WithRemoteSsh) {
+        $SrcAsar = Join-Path $Src "resources\app.asar"
+        $StageAsar = Join-Path $StageDir "resources\app.asar"
+        if (-not (Test-Path -LiteralPath $SrcAsar -PathType Leaf)) {
+            throw "未找到源 ASAR 文件: $SrcAsar"
+        }
+        Write-Host "==> [可选] 注入 Remote SSH 远端 Linux 自动地区解锁钩子并同步 Antigravity.exe 摘要"
+        $asarArgs = @((Join-Path $RootDir "unlock.js"), "ssh-asar", "--src-asar", $SrcAsar, "--dest-asar", $StageAsar)
+        if (Test-Path -LiteralPath $StageMainExe -PathType Leaf) {
+            $mainItem = Get-Item -LiteralPath $StageMainExe -Force
+            if ($mainItem.IsReadOnly) { $mainItem.IsReadOnly = $false }
+            $asarArgs += @("--exe", $StageMainExe)
+        }
+        $asarOut = & $NodeCmd.Source @asarArgs
+        if ($LASTEXITCODE -ne 0) { throw "注入 Remote SSH ASAR 钩子失败" }
+        $asarHash = ($asarOut | Select-Object -Last 1).ToString().Trim()
+        Write-Host "    app.asar header SHA-256: $asarHash"
+    }
+
+    if ($SelfSign -or (-not [string]::IsNullOrWhiteSpace($CertThumbprint))) {
+        Write-Host "==> [2/2] 执行本机 Authenticode 代码签名"
+        $cert = $null
+        if (-not [string]::IsNullOrWhiteSpace($CertThumbprint)) {
+            $cert = Get-ChildItem -Path Cert:\CurrentUser\My, Cert:\LocalMachine\My -ErrorAction SilentlyContinue |
+                Where-Object { $_.Thumbprint -eq $CertThumbprint } | Select-Object -First 1
+            if (-not $cert) {
+                throw "未在证书库中找到指纹为 $CertThumbprint 的代码签名证书"
+            }
+        } else {
+            $subject = "CN=Antigravity Unlocked Local Code Signing"
+            $cert = Get-ChildItem -Path Cert:\CurrentUser\My -CodeSigningCert -ErrorAction SilentlyContinue |
+                Where-Object { ($_.Subject -eq $subject) -and ($_.NotAfter -gt (Get-Date)) } | Select-Object -First 1
+            if (-not $cert) {
+                $cert = New-SelfSignedCertificate -Type CodeSigningCert -Subject $subject -CertStoreLocation "Cert:\CurrentUser\My"
+                Write-Host "    已生成当前用户自签名代码签名证书: $($cert.Thumbprint)"
+            }
+        }
+
+        $signTargets = @($StageLs)
+        if ($WithRemoteSsh -and (Test-Path -LiteralPath $StageMainExe -PathType Leaf)) {
+            $signTargets += $StageMainExe
+        }
+        foreach ($st in $signTargets) {
+            $sigRes = Set-AuthenticodeSignature -FilePath $st -Certificate $cert -HashAlgorithm SHA256
+            if (@("Valid", "UnknownError") -notcontains $sigRes.Status.ToString()) {
+                Write-Warning "签名状态提示 ($st): $($sigRes.Status) - $($sigRes.StatusMessage)"
+            }
+        }
+    } else {
+        Write-Host "==> [2/2] 校验修补后的桌面端 PE32+ 状态"
+        if ($NodeCmd) {
+            & $NodeCmd.Source (Join-Path $RootDir "unlock.js") desktop --analyze $StageLs
+            if ($LASTEXITCODE -ne 0) { throw "修补后校验失败" }
+        } else {
+            $pyVerifyArgs = @() + $PyRunner.Prefix + @((Join-Path $RootDir "python\windows-unlock.py"), "status", "--binary", $StageLs)
+            & $PyRunner.Exe @pyVerifyArgs
+            if ($LASTEXITCODE -ne 0) { throw "Python 修补后状态校验失败" }
+        }
+    }
+
+    if ($StageOnly) {
+        Write-Host "==> 完成 (-StageOnly): $StageDir"
+        exit 0
+    }
+
+    if (Test-Path -LiteralPath $App) {
+        Stop-ProcessesUnderDirectory -TargetDir $App
+        Remove-Item -LiteralPath $App -Recurse -Force
+    }
+
+    Move-Item -LiteralPath $StageDir -Destination $App -Force
+
+    if ($CreateShortcut) {
+        $FinalExe = Join-Path $App "Antigravity.exe"
+        if (Test-Path -LiteralPath $FinalExe -PathType Leaf) {
+            $DesktopDir = [Environment]::GetFolderPath("Desktop")
+            $LnkPath = Join-Path $DesktopDir "Antigravity Unlocked.lnk"
+            $WshShell = New-Object -ComObject WScript.Shell
+            $Shortcut = $WshShell.CreateShortcut($LnkPath)
+            $Shortcut.TargetPath = $FinalExe
+            $Shortcut.WorkingDirectory = $App
+            $Shortcut.IconLocation = "$FinalExe,0"
+            $Shortcut.Description = "Antigravity Desktop (Region Unlocked Copy)"
+            $Shortcut.Save()
+            Write-Host "==> 已创建桌面快捷方式: $LnkPath"
+        }
+    }
+
+    Write-Host "==> 已生成 Windows 11 纯净地区解锁桌面副本: $App"
+    Write-Host "    启动入口: $(Join-Path $App 'Antigravity.exe')"
+    Write-Host "    原版官方目录保持只读未修改: $Src"
+} finally {
+    if ((-not $StageOnly) -and (Test-Path -LiteralPath $WorkRoot)) {
+        Remove-Item -LiteralPath $WorkRoot -Recurse -Force -ErrorAction SilentlyContinue
+    }
+}

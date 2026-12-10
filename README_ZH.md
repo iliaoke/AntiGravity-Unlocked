@@ -369,3 +369,10 @@ flowchart TD
         ASAR -.->|"纯 Node.js 同步 Info.plist ElectronAsarIntegrity 摘要"| FIN_MAC
     end
 ```
+
+## 社区与致谢
+
+感谢 [LINUX DO](https://linux.do) 社区与各位用户的热心反馈、实机测试和建议支持！
+
+- **[LINUX DO](https://linux.do)**：分享使用体验、提交问题反馈与功能建议。
+- **[GitHub Issues](https://github.com/iliaoke/AntiGravity-Unlocked/issues)**：反馈问题、提交新版本/客户端适配需求或跟踪开发进度。

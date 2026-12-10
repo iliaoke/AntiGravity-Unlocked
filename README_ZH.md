@@ -2,6 +2,10 @@
 
 [English](README.md) | **简体中文**
 
+<p align="center">
+  <img src="assets/hero-banner.svg" alt="AntiGravity-Unlocked Hero Banner" width="100%">
+</p>
+
 求Stars！！！
 
 面向 Google Antigravity 全客户端的跨平台国家/地区限制解锁工具，全面覆盖 **桌面端**、**`agy` CLI**、**VSCode 扩展后端** 以及 **Remote SSH / WSL2 服务端**。工具通过自适应二进制指令特征匹配定位并处理地区校验分支（不硬编码版本哈希或固定偏移），在三大桌面操作系统上统一采用原版只读保护、输出独立副本，**Node.js（`>= 18.18.0`）内置模块驱动**，支持 **Windows 11 (`x86-64` & `ARM64` PE32+)**、**macOS (`ARM64` / `Intel x86-64` / `Universal2` Mach-O)** 与 **Linux / WSL2 (`x86-64` & `arm64` ELF64)**。
@@ -9,6 +13,10 @@
 本项目最初分离自 [cli117/antigravity-hakimi](https://github.com/cli117/antigravity-hakimi) 的地区解锁核心并扩展了全平台适配，仅专注纯净的地区限制处理，不含界面注入、代理修改或其他附加改动。
 
 ## 跨平台客户端总览
+
+<p align="center">
+  <img src="assets/client-matrix-zh.svg" alt="全平台客户端覆盖与双轨安全架构" width="100%">
+</p>
 
 | 系统平台 | 支持的客户端 | 推荐统一管理入口 | 备份与清单默认目录 (`manifest.json`) |
 | :--- | :--- | :--- | :--- |
@@ -37,6 +45,10 @@
      cd /path/to/AntiGravity-Unlocked
      ```
    - 可运行 `node -v` 确认 Node.js 版本不低于 `v18.18.0`，随后按下方对应系统指南执行命令即可（终端日志会根据系统语言环境自动切换中文或英文输出）。
+
+<p align="center">
+  <img src="assets/terminal-preview-zh.svg" alt="antigravity-unlock 终端运行预览" width="100%">
+</p>
 
 ## Windows 11 使用指南（修补与还原）
 

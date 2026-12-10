@@ -1,0 +1,152 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 320" width="1200" height="320" role="img" aria-label="AntiGravity-Unlocked — Cross-Platform Region Unlocker for Google Antigravity">
+  <defs>
+    <linearGradient id="heroBg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#070B14"/>
+      <stop offset="50%" stop-color="#0D1322"/>
+      <stop offset="100%" stop-color="#0B111E"/>
+    </linearGradient>
+    <radialGradient id="glowCyan" cx="16%" cy="50%" r="36%">
+      <stop offset="0%" stop-color="#22D3EE" stop-opacity="0.18"/>
+      <stop offset="100%" stop-color="#22D3EE" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="glowViolet" cx="84%" cy="46%" r="38%">
+      <stop offset="0%" stop-color="#818CF8" stop-opacity="0.15"/>
+      <stop offset="100%" stop-color="#818CF8" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="topBar" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#22D3EE"/>
+      <stop offset="50%" stop-color="#818CF8"/>
+      <stop offset="100%" stop-color="#34D399"/>
+    </linearGradient>
+    <linearGradient id="titleGrad" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#38BDF8"/>
+      <stop offset="52%" stop-color="#A78BFA"/>
+      <stop offset="100%" stop-color="#34D399"/>
+    </linearGradient>
+    <linearGradient id="shieldGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#132238"/>
+      <stop offset="100%" stop-color="#12182B"/>
+    </linearGradient>
+    <linearGradient id="ringGrad1" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#22D3EE" stop-opacity="0.85"/>
+      <stop offset="50%" stop-color="#818CF8" stop-opacity="0.25"/>
+      <stop offset="100%" stop-color="#34D399" stop-opacity="0.8"/>
+    </linearGradient>
+    <pattern id="gridPattern" width="40" height="40" patternUnits="userSpaceOnUse">
+      <path d="M 40 0 L 0 0 0 40" fill="none" stroke="#94A3B8" stroke-opacity="0.05" stroke-width="1"/>
+    </pattern>
+  </defs>
+
+  <!-- Canvas & Ambient Lighting -->
+  <rect x="0.5" y="0.5" width="1199" height="319" rx="20" fill="url(#heroBg)" stroke="#243044" stroke-width="1"/>
+  <rect x="1" y="1" width="1198" height="318" rx="19.5" fill="url(#gridPattern)"/>
+  <rect x="1" y="1" width="1198" height="318" rx="19.5" fill="url(#glowCyan)"/>
+  <rect x="1" y="1" width="1198" height="318" rx="19.5" fill="url(#glowViolet)"/>
+  <rect x="36" y="0.5" width="1128" height="3" rx="1.5" fill="url(#topBar)"/>
+
+  <!-- Left Emblem: Anti-Gravity Orbital Core & Unlocked Shield -->
+  <g transform="translate(172, 160)">
+    <!-- Outer Dashed Gravity Ring -->
+    <circle cx="0" cy="0" r="102" fill="none" stroke="#1E293B" stroke-width="1" stroke-dasharray="4 6"/>
+
+    <!-- Tilted Orbital Rings -->
+    <g transform="rotate(-24)">
+      <ellipse cx="0" cy="0" rx="108" ry="44" fill="none" stroke="url(#ringGrad1)" stroke-width="1.8"/>
+      <circle cx="-108" cy="0" r="4.5" fill="#22D3EE"/>
+      <circle cx="108" cy="0" r="3.5" fill="#34D399"/>
+    </g>
+    <g transform="rotate(32)">
+      <ellipse cx="0" cy="0" rx="96" ry="36" fill="none" stroke="#818CF8" stroke-opacity="0.45" stroke-width="1.4"/>
+      <circle cx="83" cy="18" r="4" fill="#A78BFA"/>
+    </g>
+
+    <!-- Hexagonal Core Shield -->
+    <polygon points="0,-64 55,-32 55,32 0,64 -55,32 -55,-32" fill="url(#shieldGrad)" stroke="url(#topBar)" stroke-width="2"/>
+    <polygon points="0,-54 47,-27 47,27 0,54 -47,27 -47,-27" fill="none" stroke="#38BDF8" stroke-opacity="0.22" stroke-width="1"/>
+
+    <!-- Open Unlocked Shackle + Lock Body + Anti-Gravity Chevron -->
+    <!-- Open shackle lifted & rotated right -->
+    <path d="M -13 -8 L -13 -24 A 15 15 0 0 1 17 -24 L 17 -19" fill="none" stroke="#38BDF8" stroke-width="4.2" stroke-linecap="round"/>
+    <!-- Upward levitation spark above shackle -->
+    <path d="M -5 -41 L 0 -46 L 5 -41" fill="none" stroke="#34D399" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
+    <!-- Lock body -->
+    <rect x="-22" y="-8" width="44" height="36" rx="8" fill="#0B1322" stroke="#6EE7B7" stroke-width="2.2"/>
+    <!-- Keyhole / Upward Vector inside lock body -->
+    <circle cx="0" cy="7" r="4.2" fill="#22D3EE"/>
+    <path d="M 0 11 L 0 19" stroke="#22D3EE" stroke-width="3.2" stroke-linecap="round"/>
+  </g>
+
+  <!-- Center Typography & Badges -->
+  <g font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', Roboto, sans-serif">
+    <!-- Top Pill -->
+    <rect x="326" y="48" width="336" height="28" rx="14" fill="#0D2322" stroke="#1E5E4B" stroke-width="1"/>
+    <circle cx="344" cy="62" r="4" fill="#34D399"/>
+    <text x="357" y="66" fill="#6EE7B7" font-family="'JetBrains Mono', Consolas, monospace" font-size="11.5" font-weight="600">100% PURE NODE.JS &gt;= 18.18 · ZERO DEPS</text>
+
+    <!-- Main Title -->
+    <text x="326" y="132" font-size="46" font-weight="800" letter-spacing="-0.8">
+      <tspan fill="#F8FAFC">AntiGravity</tspan><tspan fill="url(#titleGrad)">-Unlocked</tspan>
+    </text>
+
+    <!-- Subtitle -->
+    <text x="328" y="166" fill="#94A3B8" font-size="15.5" font-weight="500">
+      Cross-Platform Country / Region Restriction Unlocker for Google Antigravity
+    </text>
+    <text x="328" y="190" fill="#64748B" font-size="13">
+      跨平台全客户端国家/地区限制解锁 · 官方桌面只读克隆保护 · 自适应二进制特征匹配 · 无 UI 注入
+    </text>
+
+    <!-- Platform & Architecture Chips -->
+    <g font-family="'JetBrains Mono', Consolas, monospace" font-size="11.5" font-weight="600">
+      <!-- Windows 11 -->
+      <rect x="326" y="212" width="140" height="30" rx="8" fill="#101D2E" stroke="#1E3A5F" stroke-width="1"/>
+      <circle cx="341" cy="227" r="3.5" fill="#38BDF8"/>
+      <text x="352" y="231" fill="#BAE6FD">Win11 PE32+</text>
+
+      <!-- macOS -->
+      <rect x="476" y="212" width="144" height="30" rx="8" fill="#131B2E" stroke="#2D3B63" stroke-width="1"/>
+      <circle cx="491" cy="227" r="3.5" fill="#818CF8"/>
+      <text x="502" y="231" fill="#C7D2FE">macOS Mach-O</text>
+
+      <!-- Linux & WSL2 -->
+      <rect x="630" y="212" width="144" height="30" rx="8" fill="#17172C" stroke="#3B3066" stroke-width="1"/>
+      <circle cx="645" cy="227" r="3.5" fill="#C084FC"/>
+      <text x="656" y="231" fill="#E9D5FF">Linux ELF64</text>
+
+      <!-- SHA-256 Safe -->
+      <rect x="784" y="212" width="150" height="30" rx="8" fill="#0E221F" stroke="#1F5E4B" stroke-width="1"/>
+      <circle cx="799" cy="227" r="3.5" fill="#34D399"/>
+      <text x="810" y="231" fill="#A7F3D0">SHA-256 Safe</text>
+    </g>
+
+    <!-- Supported Surfaces Footer Strip -->
+    <text x="328" y="272" fill="#7D8590" font-family="'JetBrains Mono', Consolas, monospace" font-size="12">
+      <tspan fill="#38BDF8">●</tspan> Desktop Clone   <tspan fill="#818CF8">●</tspan> Standalone IDE   <tspan fill="#C084FC">●</tspan> agy CLI   <tspan fill="#34D399">●</tspan> VSCode Extension   <tspan fill="#F59E0B">●</tspan> Remote SSH &amp; WSL2
+    </text>
+  </g>
+
+  <!-- Right Decorative Binary Inspector Card -->
+  <g transform="translate(962, 64)">
+    <rect x="0" y="0" width="204" height="192" rx="12" fill="#0B101B" fill-opacity="0.9" stroke="#243145" stroke-width="1"/>
+    <!-- Card header -->
+    <rect x="0" y="0" width="204" height="30" rx="12" fill="#131B2B"/>
+    <rect x="0" y="18" width="204" height="12" fill="#131B2B"/>
+    <line x1="0" y1="30" x2="204" y2="30" stroke="#243145" stroke-width="1"/>
+    <circle cx="15" cy="15" r="3.5" fill="#38BDF8"/>
+    <text x="26" y="19" fill="#94A3B8" font-family="'JetBrains Mono', Consolas, monospace" font-size="10.5" font-weight="600">.gopclntab engine</text>
+
+    <!-- Card body lines -->
+    <g font-family="'JetBrains Mono', Consolas, monospace" font-size="10.5">
+      <text x="14" y="52" fill="#64748B">// Fail-Closed Guard</text>
+      <text x="14" y="70"><tspan fill="#94A3B8">allowedTiers </tspan><tspan fill="#34D399">INTACT</tspan></text>
+
+      <line x1="14" y1="84" x2="190" y2="84" stroke="#1E293B" stroke-width="1"/>
+
+      <text x="14" y="104" fill="#64748B">// x86-64 branch</text>
+      <text x="14" y="122"><tspan fill="#F87171">0f 85</tspan><tspan fill="#64748B"> -&gt; </tspan><tspan fill="#34D399">90 e9</tspan><tspan fill="#64748B"> (jmp)</tspan></text>
+
+      <text x="14" y="148" fill="#64748B">// ARM64 branch</text>
+      <text x="14" y="166"><tspan fill="#F87171">b.ne </tspan><tspan fill="#64748B"> -&gt; </tspan><tspan fill="#34D399">b    </tspan><tspan fill="#64748B"> (uncond)</tspan></text>
+    </g>
+  </g>
+</svg>

@@ -1,0 +1,131 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 432" width="960" height="432" role="img" aria-label="Cross-Platform Client Coverage and Dual-Track Safety Architecture">
+  <defs>
+    <linearGradient id="bgGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#0B0F17"/>
+      <stop offset="100%" stop-color="#111827"/>
+    </linearGradient>
+    <linearGradient id="accentTop" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#22D3EE"/>
+      <stop offset="50%" stop-color="#818CF8"/>
+      <stop offset="100%" stop-color="#34D399"/>
+    </linearGradient>
+    <linearGradient id="cardCyan" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#111C2D"/>
+      <stop offset="100%" stop-color="#0D1522"/>
+    </linearGradient>
+    <linearGradient id="cardViolet" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#17162B"/>
+      <stop offset="100%" stop-color="#101322"/>
+    </linearGradient>
+  </defs>
+
+  <!-- Outer Frame -->
+  <rect x="0.5" y="0.5" width="959" height="431" rx="16" fill="url(#bgGrad)" stroke="#263042" stroke-width="1"/>
+  <rect x="24" y="0.5" width="912" height="3" rx="1.5" fill="url(#accentTop)"/>
+
+  <!-- Header -->
+  <g font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif">
+    <text x="28" y="39" fill="#F0F6FC" font-size="17.5" font-weight="700">Cross-Platform Client Matrix &amp; Dual-Track Safety Architecture</text>
+    <text x="28" y="60" fill="#8B949E" font-size="12.5">Adaptive instruction-pattern matching · No hardcoded version hashes · Zero UI or proxy injection</text>
+
+    <!-- Header Right Badge -->
+    <rect x="664" y="22" width="268" height="30" rx="15" fill="#0F2922" stroke="#1F6F54" stroke-width="1"/>
+    <circle cx="682" cy="37" r="4" fill="#34D399"/>
+    <text x="694" y="41.5" fill="#6EE7B7" font-size="11.5" font-weight="600">Node.js &gt;= 18.18 · Zero Dependencies</text>
+  </g>
+
+  <!-- Track A: Read-Only Clone Isolation -->
+  <g>
+    <rect x="28" y="76" width="440" height="224" rx="12" fill="url(#cardCyan)" stroke="#1E3A5F" stroke-width="1"/>
+    <rect x="44" y="92" width="72" height="22" rx="6" fill="#0C2D48" stroke="#22D3EE" stroke-width="0.8"/>
+    <text x="80" y="107" text-anchor="middle" fill="#22D3EE" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="11" font-weight="700">TRACK A</text>
+    <text x="126" y="108" fill="#E6EDF3" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="14.5" font-weight="700">Read-Only Desktop Clone Isolation</text>
+    <text x="44" y="129" fill="#8B949E" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="12">Official install stays 100% untouched · Isolated unlocked copy</text>
+
+    <!-- Row 1: Windows 11 -->
+    <rect x="44" y="142" width="408" height="44" rx="8" fill="#0B111B" stroke="#1F2D3D" stroke-width="1"/>
+    <text x="58" y="160" fill="#F0F6FC" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="12.5" font-weight="600">Windows 11 Desktop</text>
+    <rect x="318" y="148" width="122" height="18" rx="4" fill="#132338"/>
+    <text x="379" y="160.5" text-anchor="middle" fill="#67E8F9" font-family="'JetBrains Mono', Consolas, monospace" font-size="10.5">PE32+ x64 / ARM64</text>
+    <text x="58" y="178" fill="#7D8590" font-family="'JetBrains Mono', Consolas, monospace" font-size="11">%LOCALAPPDATA%\Programs\Antigravity-Unlocked</text>
+
+    <!-- Row 2: macOS -->
+    <rect x="44" y="194" width="408" height="44" rx="8" fill="#0B111B" stroke="#1F2D3D" stroke-width="1"/>
+    <text x="58" y="212" fill="#F0F6FC" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="12.5" font-weight="600">macOS Desktop</text>
+    <rect x="266" y="200" width="174" height="18" rx="4" fill="#132338"/>
+    <text x="353" y="212.5" text-anchor="middle" fill="#67E8F9" font-family="'JetBrains Mono', Consolas, monospace" font-size="10.5">Mach-O ARM64 / x64 / Fat</text>
+    <text x="58" y="230" fill="#7D8590" font-family="'JetBrains Mono', Consolas, monospace" font-size="11">/Applications/Antigravity-Unlocked.app</text>
+
+    <!-- Row 3: Linux -->
+    <rect x="44" y="246" width="408" height="44" rx="8" fill="#0B111B" stroke="#1F2D3D" stroke-width="1"/>
+    <text x="58" y="264" fill="#F0F6FC" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="12.5" font-weight="600">Linux Desktop</text>
+    <rect x="318" y="252" width="122" height="18" rx="4" fill="#132338"/>
+    <text x="379" y="264.5" text-anchor="middle" fill="#67E8F9" font-family="'JetBrains Mono', Consolas, monospace" font-size="10.5">ELF64 x64 / ARM64</text>
+    <text x="58" y="282" fill="#7D8590" font-family="'JetBrains Mono', Consolas, monospace" font-size="11">~/.local/share/Antigravity-Unlocked</text>
+  </g>
+
+  <!-- Track B: SHA-256 Backup & Atomic Restore -->
+  <g>
+    <rect x="492" y="76" width="440" height="224" rx="12" fill="url(#cardViolet)" stroke="#362F63" stroke-width="1"/>
+    <rect x="508" y="92" width="72" height="22" rx="6" fill="#231D47" stroke="#A78BFA" stroke-width="0.8"/>
+    <text x="544" y="107" text-anchor="middle" fill="#C4B5FD" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="11" font-weight="700">TRACK B</text>
+    <text x="590" y="108" fill="#E6EDF3" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="14.5" font-weight="700">SHA-256 Backup &amp; Atomic Restore</text>
+    <text x="508" y="129" fill="#8B949E" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="12">SHA-256 .orig backup · manifest.json verified rollback</text>
+
+    <!-- Row 1: agy CLI -->
+    <rect x="508" y="142" width="408" height="44" rx="8" fill="#0B101B" stroke="#262542" stroke-width="1"/>
+    <text x="522" y="160" fill="#F0F6FC" font-family="'JetBrains Mono', Consolas, monospace" font-size="12.5" font-weight="600">agy CLI</text>
+    <rect x="774" y="148" width="130" height="18" rx="4" fill="#211D3A"/>
+    <text x="839" y="160.5" text-anchor="middle" fill="#C4B5FD" font-family="'JetBrains Mono', Consolas, monospace" font-size="10.5">Win / macOS / Linux</text>
+    <text x="522" y="178" fill="#7D8590" font-family="'JetBrains Mono', Consolas, monospace" font-size="11">%LOCALAPPDATA%\agy\bin\agy.exe · ~/.local/bin/agy</text>
+
+    <!-- Row 2: VSCode & Standalone IDE -->
+    <rect x="508" y="194" width="408" height="44" rx="8" fill="#0B101B" stroke="#262542" stroke-width="1"/>
+    <text x="522" y="212" fill="#F0F6FC" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="12.5" font-weight="600">VSCode Extension &amp; IDE (&gt;= 2.6)</text>
+    <rect x="786" y="200" width="118" height="18" rx="4" fill="#211D3A"/>
+    <text x="845" y="212.5" text-anchor="middle" fill="#C4B5FD" font-family="'JetBrains Mono', Consolas, monospace" font-size="10.5">Shared Backend</text>
+    <text x="522" y="230" fill="#7D8590" font-family="'JetBrains Mono', Consolas, monospace" font-size="11">%USERPROFILE%\.gemini\bin\agy.exe · ~/.gemini/bin/agy</text>
+
+    <!-- Row 3: Remote SSH & WSL2 -->
+    <rect x="508" y="246" width="408" height="44" rx="8" fill="#0B101B" stroke="#262542" stroke-width="1"/>
+    <text x="522" y="264" fill="#F0F6FC" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="12.5" font-weight="600">Remote SSH Hub &amp; WSL2 Server</text>
+    <rect x="786" y="252" width="118" height="18" rx="4" fill="#211D3A"/>
+    <text x="845" y="264.5" text-anchor="middle" fill="#C4B5FD" font-family="'JetBrains Mono', Consolas, monospace" font-size="10.5">Linux ELF64 PIE</text>
+    <text x="522" y="282" fill="#7D8590" font-family="'JetBrains Mono', Consolas, monospace" font-size="11">~/.antigravity-{hub-server,server}/bin/*/language_server</text>
+  </g>
+
+  <!-- Bottom 4-Stage Fail-Closed Engine Pipeline -->
+  <g>
+    <rect x="28" y="314" width="904" height="96" rx="12" fill="#0D131F" stroke="#263042" stroke-width="1"/>
+    <text x="44" y="336" fill="#9CA3AF" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="11" font-weight="700" letter-spacing="0.4">FAIL-CLOSED ADAPTIVE BINARY PATCHING PIPELINE</text>
+
+    <!-- Stage 1 -->
+    <rect x="44" y="346" width="198" height="52" rx="8" fill="#131C2B" stroke="#29384D" stroke-width="1"/>
+    <text x="56" y="366" fill="#38BDF8" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="12.5" font-weight="700">1. Symbol Resolution</text>
+    <text x="56" y="385" fill="#8B949E" font-family="'JetBrains Mono', Consolas, monospace" font-size="10.5">.gopclntab + PIE text base</text>
+
+    <!-- Arrow 1->2 -->
+    <path d="M248 372 L262 372 M258 368 L263 372 L258 376" stroke="#4B5563" stroke-width="1.6" fill="none" stroke-linecap="round" stroke-linejoin="round"/>
+
+    <!-- Stage 2 -->
+    <rect x="268" y="346" width="198" height="52" rx="8" fill="#131C2B" stroke="#29384D" stroke-width="1"/>
+    <text x="280" y="366" fill="#818CF8" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="12.5" font-weight="700">2. Loop Disambiguation</text>
+    <text x="280" y="385" fill="#8B949E" font-family="'JetBrains Mono', Consolas, monospace" font-size="10.5">Guard allowedTiers intact</text>
+
+    <!-- Arrow 2->3 -->
+    <path d="M472 372 L486 372 M482 368 L487 372 L482 376" stroke="#4B5563" stroke-width="1.6" fill="none" stroke-linecap="round" stroke-linejoin="round"/>
+
+    <!-- Stage 3 -->
+    <rect x="492" y="346" width="198" height="52" rx="8" fill="#131C2B" stroke="#29384D" stroke-width="1"/>
+    <text x="504" y="366" fill="#C084FC" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="12.5" font-weight="700">3. Single-Branch Bypass</text>
+    <text x="504" y="385" fill="#8B949E" font-family="'JetBrains Mono', Consolas, monospace" font-size="10.5">jne -&gt; nop+jmp / b.ne -&gt; b</text>
+
+    <!-- Arrow 3->4 -->
+    <path d="M696 372 L710 372 M706 368 L711 372 L706 376" stroke="#4B5563" stroke-width="1.6" fill="none" stroke-linecap="round" stroke-linejoin="round"/>
+
+    <!-- Stage 4 -->
+    <rect x="716" y="346" width="200" height="52" rx="8" fill="#131C2B" stroke="#29384D" stroke-width="1"/>
+    <text x="728" y="366" fill="#34D399" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="12.5" font-weight="700">4. Verify &amp; Finalize</text>
+    <text x="728" y="385" fill="#8B949E" font-family="'JetBrains Mono', Consolas, monospace" font-size="10.5">CheckSum · codesign · ASAR</text>
+  </g>
+</svg>

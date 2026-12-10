@@ -2,11 +2,19 @@
 
 **English** | [简体中文](README_ZH.md)
 
+<p align="center">
+  <img src="assets/hero-banner.svg" alt="AntiGravity-Unlocked Hero Banner" width="100%">
+</p>
+
 A zero-dependency, cross-platform country/region restriction unlocker for Google Antigravity across **Desktop**, **`agy` CLI**, **VSCode Extension**, and **Remote SSH / WSL2** backends. It locates and patches client region-eligibility branches via adaptive binary instruction-pattern matching (without hardcoded version hashes or fixed file offsets), keeps official Desktop installations untouched by building isolated unlocked copies across all three desktop operating systems, and runs **100% on built-in Node.js (`>= 18.18.0`) modules with zero external npm dependencies** across **Windows 11 (`x86-64` & `ARM64` PE32+)**, **macOS (`ARM64` / `Intel x86-64` / `Universal2` Mach-O)**, and **Linux / WSL2 (`x86-64` & `arm64` ELF64)**.
 
 Originally extracted from the region-unlock core of [cli117/antigravity-hakimi](https://github.com/cli117/antigravity-hakimi) and expanded for full multi-platform support, this project focuses strictly on clean region unlocking with zero UI injection, proxy alteration, or extra runtime overlays.
 
 ## Cross-Platform Client Overview
+
+<p align="center">
+  <img src="assets/client-matrix-en.svg" alt="Cross-Platform Client Matrix and Dual-Track Safety Architecture" width="100%">
+</p>
 
 | Platform | Supported Clients | Recommended Entry Point | Default Backup & Manifest Directory (`manifest.json`) |
 | :--- | :--- | :--- | :--- |
@@ -35,6 +43,10 @@ Before running the platform-specific commands below, complete these setup steps:
      cd /path/to/AntiGravity-Unlocked
      ```
    - Run `node -v` to confirm `v18.18.0` or newer, then follow the guide for your operating system below (terminal logs automatically switch between English and Chinese based on your system locale).
+
+<p align="center">
+  <img src="assets/terminal-preview-en.svg" alt="antigravity-unlock CLI terminal preview" width="100%">
+</p>
 
 ## Windows 11 Guide (Patch & Restore)
 

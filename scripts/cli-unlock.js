@@ -7,6 +7,7 @@ const {
   applyAgyCliUnlock,
 } = require('../lib/cli-unlock');
 const { tr } = require('../lib/locale');
+const { notifyPatchSuccess } = require('../lib/post-patch');
 
 function getUsage() {
   return tr(
@@ -106,6 +107,8 @@ function runCli(argv = process.argv.slice(2)) {
           'Note: If agy is in a custom location, pass --binary <path> or set AGY_CLI_BIN=<path>'
         )
       );
+    } else {
+      notifyPatchSuccess({ json: opts.json });
     }
   } else if (!res.found) {
     console.log(`[not_found] ${res.message}`);

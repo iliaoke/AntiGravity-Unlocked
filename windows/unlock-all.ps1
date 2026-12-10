@@ -119,33 +119,56 @@ if ($TaskStatus) {
     exit $LASTEXITCODE
 }
 
-if ($BuildDesktop) {
-    $desktopArgs = @{}
-    if ($WithRemoteSsh) { $desktopArgs["WithRemoteSsh"] = $true }
-    if ($CreateShortcut) { $desktopArgs["CreateShortcut"] = $true }
-    if ($SelfSign) { $desktopArgs["SelfSign"] = $true }
-    $global:LASTEXITCODE = 0
-    & (Join-Path $ScriptDir "build-unlocked-app.ps1") @desktopArgs
-    if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-}
-
-if ($Restore) {
-    $restoreArgs = @($UnlockJs, "restore")
-    if ($Force) { $restoreArgs += "--force" }
-    & $NodeCmd.Source @restoreArgs
-    exit $LASTEXITCODE
+$PrevSuppress = $env:AG_SUPPRESS_POST_PATCH
+$PrevMarker = $env:AG_POST_PATCH_MARKER
+$PatchMarker = $null
+if ($Apply -or $BuildDesktop) {
+    $PatchMarker = Join-Path ([System.IO.Path]::GetTempPath()) ("ag-post-patch-" + [System.Guid]::NewGuid().ToString("N") + ".flag")
+    $env:AG_SUPPRESS_POST_PATCH = "1"
+    $env:AG_POST_PATCH_MARKER = $PatchMarker
 }
 
 $AnyFailed = $false
 
-if ($Apply) {
-    & $NodeCmd.Source $UnlockJs patch
-    if ($LASTEXITCODE -ne 0) { $AnyFailed = $true }
-}
+try {
+    if ($BuildDesktop) {
+        $desktopArgs = @{}
+        if ($WithRemoteSsh) { $desktopArgs["WithRemoteSsh"] = $true }
+        if ($CreateShortcut) { $desktopArgs["CreateShortcut"] = $true }
+        if ($SelfSign) { $desktopArgs["SelfSign"] = $true }
+        $global:LASTEXITCODE = 0
+        & (Join-Path $ScriptDir "build-unlocked-app.ps1") @desktopArgs
+        if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+    }
 
-if ($Status -or $Apply -or $BuildDesktop) {
-    & $NodeCmd.Source $UnlockJs status
-    if ($LASTEXITCODE -ne 0) { $AnyFailed = $true }
+    if ($Restore) {
+        $restoreArgs = @($UnlockJs, "restore")
+        if ($Force) { $restoreArgs += "--force" }
+        & $NodeCmd.Source @restoreArgs
+        exit $LASTEXITCODE
+    }
+
+    if ($Apply) {
+        & $NodeCmd.Source $UnlockJs patch
+        if ($LASTEXITCODE -ne 0) { $AnyFailed = $true }
+    }
+
+    if ($Status -or $Apply -or $BuildDesktop) {
+        & $NodeCmd.Source $UnlockJs status
+        if ($LASTEXITCODE -ne 0) { $AnyFailed = $true }
+    }
+
+    if ((-not $AnyFailed) -and $PatchMarker -and (Test-Path -LiteralPath $PatchMarker -PathType Leaf)) {
+        $env:AG_SUPPRESS_POST_PATCH = $PrevSuppress
+        $env:AG_POST_PATCH_MARKER = $PrevMarker
+        & $NodeCmd.Source (Join-Path $RootDir "lib\post-patch.js")
+    }
+} finally {
+    $env:AG_SUPPRESS_POST_PATCH = $PrevSuppress
+    $env:AG_POST_PATCH_MARKER = $PrevMarker
+    if ($PatchMarker -and (Test-Path -LiteralPath $PatchMarker)) {
+        Remove-Item -LiteralPath $PatchMarker -Force -ErrorAction SilentlyContinue
+    }
 }
 
 if ($AnyFailed) {

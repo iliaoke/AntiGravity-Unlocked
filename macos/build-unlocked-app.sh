@@ -254,7 +254,7 @@ LS_SIGN_ID="$(codesign -dv "$SRC_LS" 2>&1 | sed -n 's/^Identifier=//p' | head -n
 PLIST
 
 msg_ln "==> [1/2] 修补桌面端 language_server 地区限制分支" "==> [1/2] Patching desktop language_server region restriction branch"
-node "$ROOT_DIR/scripts/desktop-unlock.js" --apply "$STAGE_LS"
+AG_SUPPRESS_POST_PATCH=1 AG_POST_PATCH_MARKER="" node "$ROOT_DIR/scripts/desktop-unlock.js" --apply "$STAGE_LS"
 
 if [[ $WITH_REMOTE_SSH -eq 1 ]]; then
   msg_ln "==> [可选] 注入 Remote SSH 远端 Linux 地区自动解锁钩子 (app.asar) 并同步 Info.plist 摘要" "==> [Optional] Injecting Remote SSH Linux auto-unlock hook (app.asar) and syncing Info.plist digest"
@@ -305,3 +305,4 @@ mv "$STAGE" "$APP"
 xattr -dr com.apple.quarantine "$APP" 2>/dev/null || true
 msg_ln "==> 已生成纯净地区解锁桌面副本: $APP" "==> Built clean region-unlocked Desktop copy: $APP"
 msg_ln "    原版官方应用保持只读未修改: $SRC" "    Official source app kept read-only and unmodified: $SRC"
+node "$ROOT_DIR/lib/post-patch.js"

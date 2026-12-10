@@ -31,6 +31,7 @@ const desktopUnlock = require('./lib/desktop-unlock');
 const sshAsarUnlock = require('./lib/ssh-asar-unlock');
 const { getUnlockStateDir } = require('./lib/guards');
 const { isChineseLocale, tr } = require('./lib/locale');
+const { notifyPatchSuccess } = require('./lib/post-patch');
 const unlockManager = require('./lib/unlock-manager');
 
 const { DEFAULT_CLONED_MAC_APP, discoverLinuxHubServers } = unlockManager;
@@ -403,6 +404,10 @@ function runPatchCli(argv) {
     }
   }
 
+  if (res.ok && !opts.dryRun && res.results.some((r) => r.ok && r.status === 'patched')) {
+    notifyPatchSuccess({ quiet, json: opts.json });
+  }
+
   return res.ok ? 0 : 1;
 }
 
@@ -556,6 +561,9 @@ function runBuildDesktopCli(argv) {
           )
         );
       }
+    }
+    if (!opts.stageOnly) {
+      notifyPatchSuccess({ json: opts.json });
     }
     return 0;
   } catch (err) {
@@ -713,6 +721,9 @@ function runPeCli(argv) {
           : tr(`已处于地区解锁状态: ${res.targetPath}`, `already patched: ${res.targetPath}`)
       );
     }
+    if (mode === 'apply' && res.ok) {
+      notifyPatchSuccess({ json: jsonOut });
+    }
     return res.ok ? 0 : 1;
   } catch (err) {
     console.error(err.message || String(err));
@@ -770,6 +781,9 @@ function runElfCli(argv) {
           : tr(`已处于地区解锁状态: ${res.targetPath}`, `already patched: ${res.targetPath}`)
       );
     }
+    if (mode === 'apply' && res.ok) {
+      notifyPatchSuccess({ json: jsonOut });
+    }
     return res.ok ? 0 : 1;
   } catch (err) {
     console.error(err.message || String(err));
@@ -826,6 +840,9 @@ function runMachoCli(argv) {
               `patched: ${res.targetPath} (Mach-O ${res.arch} @ 0x${res.branchOffset.toString(16)})`
             )
       );
+    }
+    if (mode === 'apply' && res.ok) {
+      notifyPatchSuccess({ json: jsonOut });
     }
     return res.ok ? 0 : 1;
   } catch (err) {

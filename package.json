@@ -2,6 +2,11 @@
   "name": "antigravity-region-unlock",
   "version": "1.2.0",
   "description": "Pure Node.js zero-dependency multi-client country/region restriction unlocker for Windows 11, macOS & Linux (Desktop / agy CLI / VSCode Extension / Linux & WSL2 Hub / Remote SSH)",
+  "homepage": "https://github.com/iliaoke/AntiGravity-Unlocked",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/iliaoke/AntiGravity-Unlocked.git"
+  },
   "engines": {
     "node": ">=18.18.0"
   },

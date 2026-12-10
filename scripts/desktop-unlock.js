@@ -5,6 +5,7 @@ const machoUnlock = require('../lib/macho-unlock');
 const peUnlock = require('../lib/pe-unlock');
 const desktopUnlock = require('../lib/desktop-unlock');
 const { tr } = require('../lib/locale');
+const { notifyPatchSuccess } = require('../lib/post-patch');
 
 function getUsage() {
   return tr(
@@ -89,6 +90,9 @@ function runCli(argv = process.argv.slice(2)) {
             `patched: file 0x${res.branchOffset.toString(16)}  ${formatPatchSummary(res)}  target 0x${res.targetOffset.toString(16)}`
           )
         );
+      }
+      if (mode === 'apply') {
+        notifyPatchSuccess({ json: jsonOut });
       }
     } else {
       console.error(res.error || tr('地区解锁分析失败', 'Region unlock analysis failed'));

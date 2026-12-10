@@ -298,8 +298,18 @@ try {
     if ($lsItem.IsReadOnly) { $lsItem.IsReadOnly = $false }
 
     Write-Host (Select-Msg "==> [1/2] 修补桌面端 language_server.exe 地区限制分支" "==> [1/2] Patching desktop language_server.exe region restriction branch")
-    & $NodeCmd.Source (Join-Path $RootDir "unlock.js") desktop --apply $StageLs
-    if ($LASTEXITCODE -ne 0) { throw (Select-Msg "Node.js 修补 language_server.exe 失败" "Node.js failed to patch language_server.exe") }
+    $prevStepSuppress = $env:AG_SUPPRESS_POST_PATCH
+    $prevStepMarker = $env:AG_POST_PATCH_MARKER
+    $env:AG_SUPPRESS_POST_PATCH = "1"
+    $env:AG_POST_PATCH_MARKER = $null
+    try {
+        & $NodeCmd.Source (Join-Path $RootDir "unlock.js") desktop --apply $StageLs
+        $patchStepExit = $LASTEXITCODE
+    } finally {
+        $env:AG_SUPPRESS_POST_PATCH = $prevStepSuppress
+        $env:AG_POST_PATCH_MARKER = $prevStepMarker
+    }
+    if ($patchStepExit -ne 0) { throw (Select-Msg "Node.js 修补 language_server.exe 失败" "Node.js failed to patch language_server.exe") }
 
     $StageMainExe = Join-Path $StageDir "Antigravity.exe"
     if ($WithRemoteSsh) {
@@ -388,6 +398,7 @@ try {
     Write-Host (Select-Msg "==> 已生成 Windows 11 纯净地区解锁桌面副本: $App" "==> Built clean region-unlocked Windows 11 Desktop copy: $App")
     Write-Host (Select-Msg "    启动入口: $(Join-Path $App 'Antigravity.exe')" "    Entry executable: $(Join-Path $App 'Antigravity.exe')")
     Write-Host (Select-Msg "    原版官方目录保持只读未修改: $Src" "    Official source directory kept read-only and unmodified: $Src")
+    & $NodeCmd.Source (Join-Path $RootDir "lib\post-patch.js")
 } finally {
     if ((-not $StageOnly) -and (Test-Path -LiteralPath $WorkRoot)) {
         Remove-Item -LiteralPath $WorkRoot -Recurse -Force -ErrorAction SilentlyContinue

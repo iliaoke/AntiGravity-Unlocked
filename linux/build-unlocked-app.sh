@@ -295,7 +295,7 @@ STAGE_LS="$(find_ls_in_dir "$STAGE")"
 chmod u+w "$STAGE_LS" 2>/dev/null || true
 
 msg_ln "==> [1/2] 修补 Linux 桌面端 language_server (ELF64) 地区限制分支" "==> [1/2] Patching Linux desktop language_server (ELF64) region restriction branch"
-node "$ROOT_DIR/unlock.js" desktop --apply "$STAGE_LS"
+AG_SUPPRESS_POST_PATCH=1 AG_POST_PATCH_MARKER="" node "$ROOT_DIR/unlock.js" desktop --apply "$STAGE_LS"
 
 if [[ $WITH_REMOTE_SSH -eq 1 ]]; then
   SRC_ASAR="$SRC/resources/app.asar"
@@ -362,3 +362,4 @@ if [[ -n "$MAIN_ENTRY" ]]; then
   msg_ln "    启动入口: $MAIN_ENTRY" "    Entry executable: $MAIN_ENTRY"
 fi
 msg_ln "    原版目录保持只读未修改: $SRC" "    Official source directory kept read-only and unmodified: $SRC"
+node "$ROOT_DIR/lib/post-patch.js"

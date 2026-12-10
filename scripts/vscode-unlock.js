@@ -6,6 +6,7 @@ const {
   runVSCodeAntigravityRegionUnlock,
 } = require('../lib/vscode-unlock');
 const { tr } = require('../lib/locale');
+const { notifyPatchSuccess } = require('../lib/post-patch');
 
 function getUsage() {
   return tr(
@@ -120,6 +121,9 @@ function main(argv = process.argv.slice(2)) {
     const result = runVSCodeAntigravityRegionUnlock(options);
     printResult(result, options);
     if (options.action === 'apply') {
+      if (result.ok && result.found) {
+        notifyPatchSuccess({ json: options.json });
+      }
       return result.ok && result.found ? 0 : 1;
     }
     return result.ok && result.found && (result.status === 'patched' || result.status === 'unpatched')

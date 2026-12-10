@@ -19,6 +19,7 @@ const cliUnlock = require('../lib/cli-unlock');
 const vscodeUnlock = require('../lib/vscode-unlock');
 const asarMinimal = require('../lib/asar-minimal');
 const sshAsarUnlock = require('../lib/ssh-asar-unlock');
+const postPatch = require('../lib/post-patch');
 const unlockManager = require('../lib/unlock-manager');
 
 function encodeArm64BCond(cond, fromOff, toOff) {
@@ -2293,6 +2294,240 @@ test('standalone Antigravity IDE adaptation: official path guards, <= 2.5.5 bund
       }),
       path.resolve(appDirWithLs)
     );
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('post-patch notification opens project GitHub URL in default browser and outputs 求stars!!! after successful patch', () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ag-post-patch-'));
+  try {
+    assert.equal(postPatch.PROJECT_URL, 'https://github.com/iliaoke/AntiGravity-Unlocked');
+    assert.throws(() => postPatch.sanitizeHttpUrl('file:///etc/passwd'), /Invalid project HTTP/);
+
+    // 1. Localized terminal message verification (zh vs en)
+    const zhMsg = postPatch.getPostPatchMessage({ lang: 'zh' });
+    assert.ok(zhMsg.includes('求stars!!!'), `Expected 求stars!!! in zh message, got: ${zhMsg}`);
+    assert.ok(zhMsg.includes(postPatch.PROJECT_URL));
+
+    const enMsg = postPatch.getPostPatchMessage({ lang: 'en' });
+    assert.ok(enMsg.includes(postPatch.PROJECT_URL));
+    assert.equal(/[\u4e00-\u9fff]/.test(enMsg), false);
+
+    // 2. Cross-platform default browser launcher resolution (Windows, macOS, Linux Desktop, WSL2, headless Linux)
+    const fakeStat = () => ({ isFile: () => true });
+    const winRundll = postPatch.resolveBrowserLaunchCommand(postPatch.PROJECT_URL, {
+      platform: 'win32',
+      env: { SystemRoot: 'C:\\Windows' },
+      existsSync: (p) => p === 'C:\\Windows\\System32\\rundll32.exe',
+      statSync: fakeStat,
+    });
+    assert.equal(winRundll.command, 'C:\\Windows\\System32\\rundll32.exe');
+    assert.deepEqual(winRundll.args, ['url.dll,FileProtocolHandler', postPatch.PROJECT_URL]);
+
+    const winCmdFallback = postPatch.resolveBrowserLaunchCommand(postPatch.PROJECT_URL, {
+      platform: 'win32',
+      env: { ComSpec: 'C:\\Windows\\System32\\cmd.exe', PATH: '' },
+      existsSync: () => false,
+      statSync: fakeStat,
+    });
+    assert.equal(winCmdFallback.command, 'C:\\Windows\\System32\\cmd.exe');
+    assert.deepEqual(winCmdFallback.args, ['/c', 'start', '""', `"${postPatch.PROJECT_URL}"`]);
+
+    const macOpen = postPatch.resolveBrowserLaunchCommand(postPatch.PROJECT_URL, {
+      platform: 'darwin',
+      env: {},
+      existsSync: (p) => p === '/usr/bin/open',
+      statSync: fakeStat,
+    });
+    assert.equal(macOpen.command, '/usr/bin/open');
+    assert.deepEqual(macOpen.args, [postPatch.PROJECT_URL]);
+
+    const linuxDesktop = postPatch.resolveBrowserLaunchCommand(postPatch.PROJECT_URL, {
+      platform: 'linux',
+      procVersion: 'Linux version 6.8.0-generic',
+      env: { DISPLAY: ':0', PATH: '/usr/bin:/bin' },
+      existsSync: (p) => p === '/usr/bin/xdg-open',
+      statSync: fakeStat,
+    });
+    assert.equal(linuxDesktop.command, '/usr/bin/xdg-open');
+    assert.deepEqual(linuxDesktop.args, [postPatch.PROJECT_URL]);
+
+    const linuxHeadless = postPatch.resolveBrowserLaunchCommand(postPatch.PROJECT_URL, {
+      platform: 'linux',
+      procVersion: 'Linux version 6.8.0-generic',
+      env: { PATH: '/usr/bin:/bin' },
+      existsSync: () => true,
+      statSync: fakeStat,
+    });
+    assert.equal(linuxHeadless, null);
+
+    const wslCmd = postPatch.resolveBrowserLaunchCommand(postPatch.PROJECT_URL, {
+      platform: 'linux',
+      procVersion: 'Linux version 5.15.153.1-microsoft-standard-WSL2',
+      env: { WSL_DISTRO_NAME: 'Ubuntu', PATH: '/usr/bin' },
+      existsSync: (p) => p === '/mnt/c/Windows/System32/rundll32.exe',
+      statSync: fakeStat,
+    });
+    assert.equal(wslCmd.command, '/mnt/c/Windows/System32/rundll32.exe');
+    assert.deepEqual(wslCmd.args, ['url.dll,FileProtocolHandler', postPatch.PROJECT_URL]);
+
+    // 3. notifyPatchSuccess unit behavior: interactive vs quiet/json vs wrapper marker suppression
+    const logs = [];
+    const spawned = [];
+    let unrefCalled = false;
+    const notifyRes = postPatch.notifyPatchSuccess({
+      lang: 'zh',
+      env: {},
+      openBrowser: true,
+      platform: 'darwin',
+      existsSync: (p) => p === '/usr/bin/open',
+      log: (line) => logs.push(line),
+      spawn: (cmd, args, opts) => {
+        spawned.push({ cmd, args, opts });
+        return {
+          on() {},
+          unref() {
+            unrefCalled = true;
+          },
+        };
+      },
+    });
+    assert.equal(notifyRes.notified, true);
+    assert.equal(notifyRes.openedBrowser, true);
+    assert.equal(unrefCalled, true);
+    assert.equal(logs.length, 1);
+    assert.ok(logs[0].includes('求stars!!!'));
+    assert.equal(spawned.length, 1);
+    assert.equal(spawned[0].cmd, '/usr/bin/open');
+    assert.deepEqual(spawned[0].args, [postPatch.PROJECT_URL]);
+
+    assert.equal(postPatch.notifyPatchSuccess({ quiet: true, env: {} }).notified, false);
+    assert.equal(postPatch.notifyPatchSuccess({ json: true, env: {} }).notified, false);
+
+    const markerFile = path.join(tmp, 'wrapper-patched.flag');
+    const suppressedLogs = [];
+    const supRes = postPatch.notifyPatchSuccess({
+      env: { AG_SUPPRESS_POST_PATCH: '1', AG_POST_PATCH_MARKER: markerFile },
+      log: (l) => suppressedLogs.push(l),
+    });
+    assert.equal(supRes.notified, false);
+    assert.equal(suppressedLogs.length, 0);
+    assert.equal(fs.existsSync(markerFile), true);
+
+    // 4. End-to-end CLI & PowerShell wrapper verification (with AG_NO_OPEN_BROWSER=1 so no host browser pops open)
+    const homeDir = path.join(tmp, 'home');
+    const localAppData = path.join(homeDir, 'AppData', 'Local');
+    const stateDir = path.join(tmp, 'state');
+    fs.mkdirSync(homeDir, { recursive: true });
+    const fxPe = buildPe64Fixture({ arch: 'x86-64' });
+
+    const targetCli = path.join(localAppData, 'agy', 'bin', 'agy.exe');
+    fs.mkdirSync(path.dirname(targetCli), { recursive: true });
+    fs.writeFileSync(targetCli, fxPe.buf);
+
+    const zhEnv = {
+      ...process.env,
+      HOME: homeDir,
+      USERPROFILE: homeDir,
+      LOCALAPPDATA: localAppData,
+      AG_REGION_UNLOCK_STATE_DIR: stateDir,
+      AG_LANG: 'zh_CN',
+      AG_NO_OPEN_BROWSER: '1',
+      PATH: process.env.PATH,
+    };
+    delete zhEnv.AG_SUPPRESS_POST_PATCH;
+    delete zhEnv.AG_POST_PATCH_MARKER;
+
+    const countOccurrences = (haystack, needle) => haystack.split(needle).length - 1;
+
+    // --dry-run must NOT emit 求stars!!!
+    const rDry = spawnSync(
+      process.execPath,
+      [path.join(ROOT, 'unlock.js'), 'patch', '--binary', targetCli, '--dry-run'],
+      { encoding: 'utf8', env: zhEnv }
+    );
+    assert.equal(rDry.status, 0, rDry.stderr);
+    assert.equal(rDry.stdout.includes('求stars!!!'), false);
+
+    // Real patch emits 求stars!!! + project URL once at the end
+    const rPatch = spawnSync(
+      process.execPath,
+      [path.join(ROOT, 'unlock.js'), 'patch', '--binary', targetCli],
+      { encoding: 'utf8', env: zhEnv }
+    );
+    assert.equal(rPatch.status, 0, rPatch.stderr);
+    assert.equal(countOccurrences(rPatch.stdout, '求stars!!!'), 1);
+    assert.ok(rPatch.stdout.includes(postPatch.PROJECT_URL));
+
+    // --quiet and --json and restore and status must NOT emit 求stars!!!
+    const rQuiet = spawnSync(
+      process.execPath,
+      [path.join(ROOT, 'unlock.js'), 'patch', '--binary', targetCli, '--quiet'],
+      { encoding: 'utf8', env: zhEnv }
+    );
+    assert.equal(rQuiet.status, 0);
+    assert.equal(rQuiet.stdout.trim(), '');
+
+    const rJson = spawnSync(
+      process.execPath,
+      [path.join(ROOT, 'unlock.js'), 'patch', '--binary', targetCli, '--json'],
+      { encoding: 'utf8', env: zhEnv }
+    );
+    assert.equal(rJson.status, 0);
+    assert.equal(JSON.parse(rJson.stdout).ok, true);
+
+    const rRestore = spawnSync(
+      process.execPath,
+      [path.join(ROOT, 'unlock.js'), 'restore', '--binary', targetCli],
+      { encoding: 'utf8', env: zhEnv }
+    );
+    assert.equal(rRestore.status, 0, rRestore.stderr);
+    assert.equal(rRestore.stdout.includes('求stars!!!'), false);
+
+    // Windows PowerShell wrappers (`build-unlocked-app.ps1` and `unlock-all.ps1 -Apply`) emit 求stars!!! ONCE at the very end
+    if (process.platform === 'win32') {
+      const fakeOfficial = path.join(localAppData, 'Programs', 'Antigravity');
+      const fakeCloned = path.join(localAppData, 'Programs', 'Antigravity-Unlocked');
+      fs.mkdirSync(path.join(fakeOfficial, 'resources', 'bin'), { recursive: true });
+      fs.writeFileSync(path.join(fakeOfficial, 'resources', 'bin', 'language_server.exe'), fxPe.buf);
+
+      const rPsBuild = spawnSync(
+        'powershell',
+        [
+          '-NoProfile',
+          '-ExecutionPolicy',
+          'Bypass',
+          '-File',
+          path.join(ROOT, 'windows', 'build-unlocked-app.ps1'),
+          '-From',
+          fakeOfficial,
+          '-App',
+          fakeCloned,
+        ],
+        { encoding: 'utf8', env: zhEnv }
+      );
+      assert.equal(rPsBuild.status, 0, rPsBuild.stderr + rPsBuild.stdout);
+      assert.equal(countOccurrences(rPsBuild.stdout, '求stars!!!'), 1, rPsBuild.stdout);
+
+      const rPsAll = spawnSync(
+        'powershell',
+        [
+          '-NoProfile',
+          '-ExecutionPolicy',
+          'Bypass',
+          '-File',
+          path.join(ROOT, 'windows', 'unlock-all.ps1'),
+          '-Apply',
+        ],
+        { encoding: 'utf8', env: zhEnv }
+      );
+      assert.equal(rPsAll.status, 0, rPsAll.stderr + rPsAll.stdout);
+      assert.equal(countOccurrences(rPsAll.stdout, '求stars!!!'), 1, rPsAll.stdout);
+      const statusIdx = rPsAll.stdout.indexOf('=== Antigravity');
+      const starIdx = rPsAll.stdout.indexOf('求stars!!!');
+      assert.ok(statusIdx >= 0 && starIdx > statusIdx, '求stars!!! must be printed at the very end after status summary');
+    }
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }

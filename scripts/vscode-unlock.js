@@ -109,8 +109,8 @@ function main(argv = process.argv.slice(2)) {
     console.log(getUsage());
     console.log(
       tr(
-        '支持 Windows 11 PE32+ (x86-64/ARM64)、macOS ARM64 Mach-O 与 Linux x86-64/ARM64 ELF64；默认仅分析，--apply 才写入。',
-        'Supports Windows 11 PE32+ (x86-64/ARM64), macOS ARM64 Mach-O, and Linux x86-64/ARM64 ELF64; read-only analyze by default, writes only with --apply.'
+        '支持 Windows 11 PE32+ (x86-64/ARM64)、macOS Mach-O (ARM64/x86-64/Universal2) 与 Linux x86-64/ARM64 ELF64；默认仅分析，--apply 才写入。',
+        'Supports Windows 11 PE32+ (x86-64/ARM64), macOS Mach-O (ARM64/x86-64/Universal2), and Linux x86-64/ARM64 ELF64; read-only analyze by default, writes only with --apply.'
       )
     );
     return 0;

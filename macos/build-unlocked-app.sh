@@ -1,13 +1,14 @@
 #!/bin/bash
-# macOS Apple Silicon (ARM64) 桌面端纯净地区解锁副本构建脚本（纯 Node.js 驱动）
+# macOS (Apple Silicon ARM64 / Intel x86-64 / Universal2) 桌面端纯净地区解锁副本构建脚本（纯 Node.js 驱动）
 #
 # 仅保留国家/地区限制解锁逻辑，零 UI 注入、零汉化、零监控条、零代理/自动升级改动：
-#   1. 只读读取本机 /Applications/Antigravity.app（严禁改动原版包）
-#   2. 克隆到独立副本（默认 /Applications/Antigravity-Unlocked.app）
-#   3. 对副本内 Contents/Resources/bin/language_server 应用自适应地区解锁补丁
-#   4. 可选 --with-remote-ssh：仅在 app.asar 的 dist/remote/bootstrapScript.js 注入
+#   1. 只读读取本机 /Applications/Antigravity.app 或 /Applications/Antigravity IDE.app（严禁改动原版包）
+#   2. 若为内置 language_server 的桌面版（Antigravity.app 或 Antigravity IDE.app <= 2.5.5）：
+#      克隆到独立副本（默认 /Applications/Antigravity-Unlocked.app），修补 language_server 并完成 codesign 重签
+#   3. 若为新版独立 Antigravity IDE.app (>= 2.6.0，不再内置 language_server，改调 ~/.gemini/bin/agy --hub)：
+#      自动委托 Node.js 解锁其共享后端 ~/.gemini/bin/agy（无需冗余克隆 .app）
+#   4. 可选 --with-remote-ssh：仅在副本 app.asar 的 dist/remote/bootstrapScript.js 注入
 #      纯 Node.js 远端 Linux language_server 自动地区解锁钩子并同步 Info.plist ElectronAsarIntegrity
-#   5. 刷新主可执行文件 inode 并完成 codesign 重签与严格校验
 
 set -euo pipefail
 
@@ -67,8 +68,8 @@ usage() {
 用法: bash macos/build-unlocked-app.sh [选项]
 
 选项:
-  --from <path>           指定只读源 Antigravity.app 路径（默认优先 /Applications/Antigravity.app.orig，其次 /Applications/Antigravity.app）
-  --app <path>            指定输出独立 .app 路径（默认: /Applications/Antigravity-Unlocked.app；严禁指向官方 Antigravity.app）
+  --from <path>           指定只读源 Antigravity.app / Antigravity IDE.app 路径
+  --app <path>            指定输出独立 .app 路径（默认: /Applications/Antigravity-Unlocked.app；严禁指向官方 .app）
   --with-remote-ssh       可选：同时向副本 app.asar 注入 Remote SSH 远端 Linux 自动地区解锁钩子（默认完全不改 app.asar）
   --sign-identity <id>    可选：指定本机代码签名证书名称或 SHA-1（默认使用 ad-hoc 签名 "-"）
   --stage-only            仅在 /tmp 临时目录构建并验签，不写入 /Applications
@@ -80,8 +81,8 @@ EOF
 Usage: bash macos/build-unlocked-app.sh [options]
 
 Options:
-  --from <path>           Specify read-only source Antigravity.app path (defaults to /Applications/Antigravity.app.orig, then /Applications/Antigravity.app)
-  --app <path>            Specify isolated output .app path (default: /Applications/Antigravity-Unlocked.app; never point to official Antigravity.app)
+  --from <path>           Specify read-only source Antigravity.app / Antigravity IDE.app path
+  --app <path>            Specify isolated output .app path (default: /Applications/Antigravity-Unlocked.app; never point to official .app)
   --with-remote-ssh       Optional: inject Remote SSH Linux auto-unlock hook into cloned app.asar (app.asar is untouched by default)
   --sign-identity <id>    Optional: specify local codesign certificate name or SHA-1 (defaults to ad-hoc signing "-")
   --stage-only            Build and verify signature under /tmp staging directory only without writing to /Applications
@@ -147,7 +148,29 @@ fi
 command -v node >/dev/null 2>&1 || { err_ln "缺少 node，请先安装 Node.js (>= 18.18.0)" "Missing node; please install Node.js (>= 18.18.0) first"; exit 1; }
 command -v codesign >/dev/null 2>&1 || { err_ln "缺少 codesign (Xcode Command Line Tools)" "Missing codesign (Xcode Command Line Tools)"; exit 1; }
 
-# 严禁将输出目标指向官方 Antigravity.app
+find_ls_in_app() {
+  local app_dir="$1"
+  local rel
+  for rel in \
+    "Contents/Resources/bin/language_server" \
+    "Contents/Resources/bin/language_server_macos" \
+    "Contents/Resources/bin/language_server_macos_arm" \
+    "Contents/Resources/bin/language_server_macos_arm64" \
+    "Contents/Resources/bin/language_server_macos_x64" \
+    "Contents/Resources/app/extensions/antigravity/bin/language_server" \
+    "Contents/Resources/app/extensions/antigravity/bin/language_server_macos" \
+    "Contents/Resources/app/extensions/antigravity/bin/language_server_macos_arm" \
+    "Contents/Resources/app/extensions/antigravity/bin/language_server_macos_arm64" \
+    "Contents/Resources/app/extensions/antigravity/bin/language_server_macos_x64"; do
+    if [[ -f "$app_dir/$rel" ]]; then
+      printf '%s\n' "$app_dir/$rel"
+      return 0
+    fi
+  done
+  return 1
+}
+
+# 严禁将输出目标指向官方 Antigravity.app / Antigravity IDE.app
 node -e '
 const path = require("path");
 const { assertNotOfficialAntigravityApp } = require(path.join(process.argv[1], "lib", "guards.js"));
@@ -160,15 +183,46 @@ if [[ $STAGE_ONLY -eq 0 && ( -e "$APP" || -L "$APP" ) && $FORCE -eq 0 ]]; then
 fi
 
 if [[ -z "$SRC" ]]; then
-  if [[ -d "/Applications/Antigravity.app.orig" ]]; then
-    SRC="/Applications/Antigravity.app.orig"
-  else
-    SRC="/Applications/Antigravity.app"
+  for cand in \
+    "/Applications/Antigravity.app.orig" \
+    "/Applications/Antigravity.app" \
+    "/Applications/Antigravity IDE.app.orig" \
+    "/Applications/Antigravity IDE.app" \
+    "$HOME/Applications/Antigravity.app.orig" \
+    "$HOME/Applications/Antigravity.app" \
+    "$HOME/Applications/Antigravity IDE.app.orig" \
+    "$HOME/Applications/Antigravity IDE.app"; do
+    if [[ -d "$cand" ]] && find_ls_in_app "$cand" >/dev/null 2>&1; then
+      SRC="$cand"
+      break
+    fi
+  done
+  if [[ -z "$SRC" ]]; then
+    for cand in \
+      "/Applications/Antigravity IDE.app.orig" \
+      "/Applications/Antigravity IDE.app" \
+      "$HOME/Applications/Antigravity IDE.app.orig" \
+      "$HOME/Applications/Antigravity IDE.app"; do
+      if [[ -d "$cand" && -f "$cand/Contents/MacOS/Antigravity IDE" ]]; then
+        SRC="$cand"
+        break
+      fi
+    done
   fi
+  [[ -n "$SRC" ]] || SRC="/Applications/Antigravity.app"
 fi
 
 [[ -d "$SRC" ]] || { err_ln "找不到只读官方源应用: $SRC" "Read-only official source app not found: $SRC"; exit 1; }
-[[ -f "$SRC/Contents/Resources/bin/language_server" ]] || { err_ln "源应用缺少 Contents/Resources/bin/language_server" "Source app is missing Contents/Resources/bin/language_server"; exit 1; }
+SRC_LS="$(find_ls_in_app "$SRC" || true)"
+if [[ -z "$SRC_LS" ]]; then
+  if [[ -f "$SRC/Contents/MacOS/Antigravity IDE" ]]; then
+    DELEGATE_ARGS=("$ROOT_DIR/unlock.js" "build-desktop" "--from" "$SRC")
+    [[ $STAGE_ONLY -eq 1 ]] && DELEGATE_ARGS+=("--stage-only")
+    exec node "${DELEGATE_ARGS[@]}"
+  fi
+  err_ln "源应用缺少 language_server: $SRC" "Source app is missing language_server: $SRC"
+  exit 1
+fi
 
 WORK="$(mktemp -d /tmp/ag-region-unlock.XXXXXX)"
 if [[ $STAGE_ONLY -eq 0 ]]; then
@@ -176,11 +230,10 @@ if [[ $STAGE_ONLY -eq 0 ]]; then
 fi
 
 STAGE="$WORK/$(basename "$APP")"
-STAGE_LS="$STAGE/Contents/Resources/bin/language_server"
-SRC_LS="$SRC/Contents/Resources/bin/language_server"
 
 msg_ln "==> 只读克隆 $SRC -> $STAGE" "==> Cloning read-only $SRC -> $STAGE"
 cp -R -p "$SRC" "$STAGE"
+STAGE_LS="$(find_ls_in_app "$STAGE")"
 
 ENT_APP="$WORK/app.entitlements"
 ENT_LS="$WORK/ls.entitlements"
@@ -212,12 +265,14 @@ if [[ $WITH_REMOTE_SSH -eq 1 ]]; then
   echo "    app.asar header SHA-256: $ASAR_HASH"
 fi
 
-# 刷新主二进制 inode，避免 Apple Silicon cs_blob 缓存旧签名引发 SIGKILL
-MAIN_EXEC="$STAGE/Contents/MacOS/Antigravity"
-if [[ -f "$MAIN_EXEC" ]]; then
-  cp -p "$MAIN_EXEC" "$MAIN_EXEC.tmp_inode"
-  mv -f "$MAIN_EXEC.tmp_inode" "$MAIN_EXEC"
-fi
+# 刷新主二进制 inode，避免 macOS cs_blob 缓存旧签名引发 SIGKILL
+for exec_name in "Antigravity" "Antigravity IDE"; do
+  MAIN_EXEC="$STAGE/Contents/MacOS/$exec_name"
+  if [[ -f "$MAIN_EXEC" ]]; then
+    cp -p "$MAIN_EXEC" "$MAIN_EXEC.tmp_inode"
+    mv -f "$MAIN_EXEC.tmp_inode" "$MAIN_EXEC"
+  fi
+done
 
 msg_ln "==> [2/2] 重签名并严格校验" "==> [2/2] Re-signing and running strict verification"
 if [[ "$SIGN_IDENTITY" == "-" ]]; then

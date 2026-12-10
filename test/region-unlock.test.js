@@ -1632,3 +1632,668 @@ test('system locale auto-detection switches terminal logs cleanly between Chines
     fs.rmSync(tmp, { recursive: true, force: true });
   }
 });
+
+function buildMachOX64Fixture() {
+  const buf = Buffer.alloc(0x5000, 0);
+  const textOff = 0x1000;
+  const textVA = 0x100000000n;
+
+  buf.writeUInt32LE(0xfeedfacf, 0);
+  buf.writeUInt32LE(0x01000007, 4); // CPU_TYPE_X86_64
+  buf.writeUInt32LE(2, 12);
+  buf.writeUInt32LE(2, 16);
+  buf.writeUInt32LE(24 + 152, 20);
+
+  buf.writeUInt32LE(0x1b, 32);
+  buf.writeUInt32LE(24, 36);
+  Buffer.from('11223344556677889900aabbccddeeff', 'hex').copy(buf, 40);
+
+  buf.writeUInt32LE(0x19, 56);
+  buf.writeUInt32LE(152, 60);
+  buf.write('__TEXT\0', 64, 'ascii');
+  buf.writeUInt32LE(1, 56 + 64);
+
+  const sectOff = 56 + 72;
+  buf.write('__text\0', sectOff, 'ascii');
+  buf.write('__TEXT\0', sectOff + 16, 'ascii');
+  buf.writeBigUInt64LE(textVA, sectOff + 32);
+  buf.writeBigUInt64LE(0x2000n, sectOff + 40);
+  buf.writeUInt32LE(textOff, sectOff + 48);
+
+  writeSyntheticGopclntab(
+    buf,
+    0x3000,
+    textVA,
+    [
+      { entryoff: 0x000, name: 'internal/abi.(*RegArgs).Dump' },
+      { entryoff: 0x100, name: 'pkg/authclient.ValidateAndOnboardAccount' },
+      { entryoff: 0x300, name: 'pkg/authclient.checkFreeTierEligibility' },
+      { entryoff: 0x800, name: 'pkg/authclient.afterFn' },
+    ],
+    0x900,
+    0x01
+  );
+
+  Buffer.from('e8000200004885c0c9c3', 'hex').copy(buf, textOff + 0x100);
+  const { alwCmp, inelBranchOff } = populateX64CheckFreeTierBody(buf, textOff + 0x300);
+  return { buf, allowedOffset: alwCmp + 4, regionBranch: inelBranchOff };
+}
+
+function buildUniversalMachOFixture() {
+  const arm = buildMachOArm64Fixture();
+  const x64 = buildMachOX64Fixture();
+  const armOff = 0x1000;
+  const x64Off = armOff + arm.buf.length;
+  const fat = Buffer.alloc(x64Off + x64.buf.length, 0);
+
+  fat.writeUInt32BE(0xcafebabe, 0);
+  fat.writeUInt32BE(2, 4);
+
+  // Slice 0: x86_64
+  fat.writeUInt32BE(0x01000007, 8);
+  fat.writeUInt32BE(3, 12);
+  fat.writeUInt32BE(x64Off, 16);
+  fat.writeUInt32BE(x64.buf.length, 20);
+  fat.writeUInt32BE(12, 24);
+
+  // Slice 1: arm64
+  fat.writeUInt32BE(0x0100000c, 28);
+  fat.writeUInt32BE(0, 32);
+  fat.writeUInt32BE(armOff, 36);
+  fat.writeUInt32BE(arm.buf.length, 40);
+  fat.writeUInt32BE(14, 44);
+
+  arm.buf.copy(fat, armOff);
+  x64.buf.copy(fat, x64Off);
+  return {
+    buf: fat,
+    armRegionBranch: armOff + arm.regionBranch,
+    x64RegionBranch: x64Off + x64.regionBranch,
+  };
+}
+
+test('audit fixes: status --strict default branch, idempotent double restore + macOS .app restore re-sign, and atomic codesign rollback', () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ag-audit-fixes-1-'));
+  try {
+    const homeDir = path.join(tmp, 'home');
+    const stateDir = path.join(tmp, 'state');
+    fs.mkdirSync(homeDir, { recursive: true });
+    const env = {
+      ...process.env,
+      HOME: homeDir,
+      USERPROFILE: homeDir,
+      LOCALAPPDATA: path.join(homeDir, 'AppData', 'Local'),
+      XDG_DATA_HOME: path.join(homeDir, '.local', 'share'),
+      AG_REGION_UNLOCK_STATE_DIR: stateDir,
+      PATH: '', // isolate from any host agy
+    };
+    delete env.AGY_CLI_BIN;
+
+    // 1. `node unlock.js status --strict` without filter flags must exit 1 when no patched targets exist
+    const rStrictEmpty = spawnSync(
+      process.execPath,
+      [path.join(ROOT, 'unlock.js'), 'status', '--strict', '--quiet'],
+      { encoding: 'utf8', env }
+    );
+    assert.equal(rStrictEmpty.status, 1, 'status --strict must exit 1 when zero targets are found');
+
+    const fxElf = buildElf64X64PieFixture();
+    const vsBin = path.join(homeDir, '.gemini', 'bin', process.platform === 'win32' ? 'agy.exe' : 'agy');
+    fs.mkdirSync(path.dirname(vsBin), { recursive: true });
+    fs.writeFileSync(
+      vsBin,
+      process.platform === 'win32' ? buildPe64Fixture({ arch: 'x86-64' }).buf : fxElf.buf,
+      { mode: 0o755 }
+    );
+
+    const rStrictUnpatched = spawnSync(
+      process.execPath,
+      [path.join(ROOT, 'unlock.js'), 'status', '--strict', '--quiet'],
+      { encoding: 'utf8', env }
+    );
+    assert.equal(rStrictUnpatched.status, 1, 'status --strict must exit 1 when target is unpatched');
+
+    const rPatch = spawnSync(process.execPath, [path.join(ROOT, 'unlock.js'), 'patch', '--quiet'], {
+      encoding: 'utf8',
+      env,
+    });
+    assert.equal(rPatch.status, 0, rPatch.stderr);
+
+    const rStrictPatched = spawnSync(
+      process.execPath,
+      [path.join(ROOT, 'unlock.js'), 'status', '--strict', '--quiet'],
+      { encoding: 'utf8', env }
+    );
+    assert.equal(rStrictPatched.status, 0, 'status --strict must exit 0 once all discovered targets are patched');
+
+    // 2. Running `restore` twice in a row must be idempotent (both exit 0)
+    const rRestore1 = spawnSync(process.execPath, [path.join(ROOT, 'unlock.js'), 'restore', '--json'], {
+      encoding: 'utf8',
+      env,
+    });
+    assert.equal(rRestore1.status, 0, rRestore1.stderr);
+    const res1Json = JSON.parse(rRestore1.stdout);
+    assert.equal(res1Json.ok, true);
+    assert.equal(res1Json.results[0].changed, true);
+
+    const rRestore2 = spawnSync(process.execPath, [path.join(ROOT, 'unlock.js'), 'restore', '--json'], {
+      encoding: 'utf8',
+      env,
+    });
+    assert.equal(rRestore2.status, 0, rRestore2.stderr);
+    const res2Json = JSON.parse(rRestore2.stdout);
+    assert.equal(res2Json.ok, true);
+    assert.equal(res2Json.results[0].changed, false);
+    assert.equal(res2Json.results[0].alreadyRestored, true);
+
+    // 3. macOS .app bundle restore re-signs the enclosing .app bundle seal
+    const fxMacho = buildMachOArm64Fixture();
+    const macApp = path.join(tmp, 'ClonedRestore.app');
+    const macLs = path.join(macApp, 'Contents', 'Resources', 'bin', 'language_server');
+    fs.mkdirSync(path.dirname(macLs), { recursive: true });
+    fs.mkdirSync(path.join(macApp, 'Contents', 'MacOS'), { recursive: true });
+    fs.writeFileSync(path.join(macApp, 'Contents', 'MacOS', 'Antigravity'), 'main', { mode: 0o755 });
+    fs.writeFileSync(macLs, fxMacho.buf, { mode: 0o755 });
+
+    const signCalls = [];
+    const mockMacSpawn = (cmd, args) => {
+      if (cmd === 'codesign') {
+        signCalls.push(args);
+        return { status: 0, stdout: '', stderr: '' };
+      }
+      return { status: 0, stdout: '', stderr: '' };
+    };
+    const macState = path.join(tmp, 'mac-restore-state');
+    const macPatch = unlockManager.runBatchPatch({
+      platform: 'darwin',
+      binaries: [macApp],
+      stateDir: macState,
+      spawnSync: mockMacSpawn,
+    });
+    assert.equal(macPatch.ok, true);
+    signCalls.length = 0;
+
+    const macRestore = unlockManager.runBatchRestore({
+      platform: 'darwin',
+      binaries: [macApp],
+      stateDir: macState,
+      spawnSync: mockMacSpawn,
+    });
+    assert.equal(macRestore.ok, true);
+    assert.equal(macRestore.results[0].signed, true);
+    assert.ok(signCalls.some((a) => a.includes('--sign') && a.includes(macApp)), 'enclosing .app re-signed after restore');
+
+    // 4. Atomic codesign failure rollback: failing codesign must leave target binary completely unmodified on disk
+    const cliMacPath = path.join(tmp, 'agy_mac');
+    fs.writeFileSync(cliMacPath, fxMacho.buf, { mode: 0o755 });
+    const failingCodesignSpawn = (cmd, args) => {
+      if (cmd === 'codesign' && args.includes('--sign')) {
+        return { status: 1, stdout: '', stderr: 'simulated codesign failure' };
+      }
+      if (cmd === 'codesign' && args.includes('--entitlements')) {
+        return {
+          status: 0,
+          stdout: '<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict><key>com.apple.security.network.client</key><true/></dict></plist>',
+          stderr: '',
+        };
+      }
+      return { status: 0, stdout: '', stderr: 'Identifier=com.google.agy\n' };
+    };
+    const failApply = cliUnlock.applyAgyCliUnlock({
+      binaryPath: cliMacPath,
+      platform: 'darwin',
+      stateDir: path.join(tmp, 'fail-sign-state'),
+      spawnSync: failingCodesignSpawn,
+    });
+    assert.equal(failApply.ok, false);
+    assert.equal(Buffer.compare(fs.readFileSync(cliMacPath), fxMacho.buf), 0, 'target file must remain untouched on codesign failure');
+
+    // Succeeding codesign preserves extracted entitlements and signs tmpPath before rename
+    const seenEntArgs = [];
+    const okCodesignSpawn = (cmd, args) => {
+      if (cmd === 'codesign') {
+        seenEntArgs.push(args);
+        if (args.includes('--entitlements') && args.includes('-')) {
+          return {
+            status: 0,
+            stdout: '<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict><key>com.apple.security.network.client</key><true/></dict></plist>',
+            stderr: '',
+          };
+        }
+        return { status: 0, stdout: '', stderr: 'Identifier=com.google.agy\n' };
+      }
+      return { status: 0, stdout: '', stderr: '' };
+    };
+    const okApply = cliUnlock.applyAgyCliUnlock({
+      binaryPath: cliMacPath,
+      platform: 'darwin',
+      stateDir: path.join(tmp, 'ok-sign-state'),
+      spawnSync: okCodesignSpawn,
+    });
+    assert.equal(okApply.ok, true, okApply.error);
+    assert.equal(okApply.signed, true);
+    const signInvocation = seenEntArgs.find((a) => a.includes('--sign'));
+    assert.ok(signInvocation && signInvocation.includes('--entitlements'), 'entitlements preserved during CLI codesign');
+    assert.ok(signInvocation[signInvocation.length - 1].includes('.region_cli_tmp_'), 'codesign ran on tmpPath before atomic rename');
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('audit fixes: x86-64 epilogue 0xe8 frame-size decoding, ASAR per-file integrity & unpacked dirs, Remote SSH legacy Node < 18 skip & stamp invalidation', () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ag-audit-fixes-2-'));
+  try {
+    // 1. x86-64 `isX64EarlyReturnNil` with 0xe8 / 0xc3 frame offsets vs real `call` opcode
+    const binaryUtils = require('../lib/binary-utils');
+    // xor eax, eax; add rsp, 0xe8; ret
+    assert.equal(
+      binaryUtils.isX64EarlyReturnNil(Buffer.from('31c04881c4e8000000c3', 'hex'), 0, 10),
+      true
+    );
+    // xor eax, eax; xor ebx, ebx; mov rbp, [rsp+0xe0]; add rsp, 0xe8; ret
+    assert.equal(
+      binaryUtils.isX64EarlyReturnNil(
+        Buffer.from('31c031db488bac24e00000004881c4e8000000c3', 'hex'),
+        0,
+        20
+      ),
+      true
+    );
+    // xor eax, eax; call +0x10; ret -> must return false
+    assert.equal(
+      binaryUtils.isX64EarlyReturnNil(Buffer.from('31c0e810000000c3', 'hex'), 0, 8),
+      false
+    );
+
+    // Full ELF64 fixture where allowedTiers uses `xor eax, eax; add rsp, 0xe8; ret` and alwExit > tailEnd + 0x10
+    const fxElf232 = buildElf64X64PieFixture();
+    const chkBase = 0x1080 + 0x300;
+    const alwTop = chkBase + 0x20;
+    const alwCmp = chkBase + 0x38;
+    const alwRet = alwCmp + 25;
+    const alwExit = alwRet + 0x30;
+    fxElf232.buf[alwTop + 3] = 0x7e;
+    fxElf232.buf.writeInt8(alwExit - (alwTop + 5), alwTop + 4);
+    fxElf232.buf[alwCmp + 23] = 0xeb;
+    fxElf232.buf.writeInt8(alwRet - (alwCmp + 25), alwCmp + 24);
+    Buffer.from('31c04881c4e8000000c3', 'hex').copy(fxElf232.buf, alwRet);
+    const analyzed232 = elfUnlock.analyzeElfRegionUnlock(fxElf232.buf);
+    assert.equal(analyzed232.ok, true, analyzed232.error);
+    assert.equal(analyzed232.allowedTiersCount, 1);
+
+    // 2. ASAR per-file SHA-256 `integrity` (packed, empty, multi-block, unpacked) & unpacked directory metadata
+    const asarSrc = path.join(tmp, 'asar-src');
+    fs.mkdirSync(path.join(asarSrc, 'dist', 'remote'), { recursive: true });
+    fs.mkdirSync(path.join(asarSrc, 'native_unpacked'), { recursive: true });
+    fs.writeFileSync(
+      path.join(asarSrc, 'dist', 'remote', 'bootstrapScript.js'),
+      `'use strict';\nfunction build(header, SCRIPT_BODY) {\n  return header + SCRIPT_BODY;\n}\nmodule.exports = { build };\n`
+    );
+    fs.writeFileSync(path.join(asarSrc, 'empty.txt'), '');
+    fs.writeFileSync(path.join(asarSrc, 'multi.bin'), Buffer.alloc(3000, 0x5a));
+    fs.writeFileSync(path.join(asarSrc, 'native_unpacked', 'pty.node'), 'native-addon-bytes');
+
+    const baseAsar = path.join(tmp, 'base.asar');
+    asarMinimal.createAsarPackage(asarSrc, baseAsar, {
+      unpack: (rel) => rel.startsWith('native_unpacked/'),
+      unpackDir: (rel) => rel === 'native_unpacked',
+      blockSize: 1024,
+    });
+    const baseHdr = asarMinimal.readAsarHeader(baseAsar).header;
+    assert.equal(baseHdr.files.native_unpacked.unpacked, true, 'unpacked directory must carry unpacked: true');
+    assert.equal(baseHdr.files['empty.txt'].integrity.blocks.length, 1);
+    assert.equal(baseHdr.files['multi.bin'].integrity.blockSize, 1024);
+    assert.equal(baseHdr.files['multi.bin'].integrity.blocks.length, 3);
+    assert.equal(
+      baseHdr.files.native_unpacked.files['pty.node'].integrity.hash,
+      require('crypto').createHash('sha256').update('native-addon-bytes').digest('hex')
+    );
+
+    const outAsar = path.join(tmp, 'injected.asar');
+    const sshInjectRes = sshAsarUnlock.injectRemoteSshRegionIntoAsar({
+      srcAsar: baseAsar,
+      destAsar: outAsar,
+    });
+    assert.equal(sshInjectRes.ok, true, sshInjectRes.error);
+    const outHdr = asarMinimal.readAsarHeader(outAsar).header;
+    assert.equal(outHdr.files.native_unpacked.unpacked, true);
+    assert.equal(outHdr.files['multi.bin'].integrity.blockSize, 1024);
+    assert.ok(outHdr.files.dist.files['region-ssh-bootstrap.js'].integrity.hash.length === 64);
+
+    // 3. Remote SSH skips legacy Node < 18 in PATH and re-patches when binary is overwritten in place
+    const fakeHome = path.join(tmp, 'ssh-home');
+    const legacyBin = path.join(tmp, 'legacy-bin');
+    const goodVsNodeDir = path.join(fakeHome, '.vscode-server', 'bin', 'commit-modern');
+    const remoteHub = path.join(fakeHome, '.antigravity-hub-server');
+    const remoteBinDir = path.join(remoteHub, 'bin', '2.41.0');
+    const remoteLs = path.join(remoteBinDir, 'language_server');
+    fs.mkdirSync(legacyBin, { recursive: true });
+    fs.mkdirSync(goodVsNodeDir, { recursive: true });
+    fs.mkdirSync(remoteBinDir, { recursive: true });
+
+    for (const tool of ['sh', 'cp', 'chmod', 'mkdir', 'cat', 'rm', 'wc', 'tr', 'dirname', 'base64', 'stat']) {
+      for (const sysDir of ['/bin', '/usr/bin']) {
+        const p = path.join(sysDir, tool);
+        if (fs.existsSync(p)) {
+          fs.symlinkSync(p, path.join(legacyBin, tool));
+          break;
+        }
+      }
+    }
+    // Fake legacy `/usr/bin/node` reporting Node v12.22.9 (exits 1 on version >= 18 check, crashes if invoked on patcher)
+    const fakeNode12 = path.join(legacyBin, 'node');
+    fs.writeFileSync(
+      fakeNode12,
+      `#!/bin/sh\nif [ "$1" = "-e" ]; then exit 1; fi\necho "legacy node 12 crash" >&2\nexit 1\n`,
+      { mode: 0o755 }
+    );
+    fs.symlinkSync(process.execPath, path.join(goodVsNodeDir, 'node'));
+
+    const rawElfPath = path.join(tmp, 'orig_ls');
+    fs.writeFileSync(rawElfPath, fxElf232.buf, { mode: 0o755 });
+
+    const bootstrapTpl = `#!/bin/sh
+set -u
+HOME='${fakeHome}'
+PATH='${legacyBin}'
+agy_root='${remoteHub}'
+agy_bindir='${remoteBinDir}'
+agy_datadir='${remoteHub}/data'
+agy_daemon='${remoteHub}/daemon'
+agy_disc='${remoteHub}/disc'
+agy_bin='${remoteLs}'
+agy_serverpath=''
+agy_fail() { exit 1; }
+agy_install() { cp '${rawElfPath}' "$agy_bin" && chmod 755 "$agy_bin"; }
+agy_main() { agy_prepare; }
+
+agy_main; exit $?
+`;
+    const decoratedSh = elfUnlock.decorateBootstrapScript(bootstrapTpl);
+    const run1 = spawnSync(path.join(legacyBin, 'sh'), [], {
+      input: decoratedSh,
+      encoding: 'utf8',
+      env: { HOME: fakeHome, PATH: legacyBin },
+    });
+    assert.equal(run1.status, 0, run1.stderr);
+    assert.equal(run1.stdout, '');
+    assert.equal(elfUnlock.analyzeElfRegionUnlock(remoteLs).status, 'patched');
+    assert.equal(fs.existsSync(`${remoteLs}.region_skip`), false);
+
+    // Overwrite `rawElfPath` with trailing zero padding (simulating an in-place reinstall of unpatched binary while .region_stamp exists)
+    fs.writeFileSync(rawElfPath, Buffer.concat([fxElf232.buf, Buffer.alloc(16, 0)]), { mode: 0o755 });
+    const run2 = spawnSync(path.join(legacyBin, 'sh'), [], {
+      input: decoratedSh,
+      encoding: 'utf8',
+      env: { HOME: fakeHome, PATH: legacyBin },
+    });
+    assert.equal(run2.status, 0, run2.stderr);
+    assert.equal(elfUnlock.analyzeElfRegionUnlock(remoteLs).status, 'patched', 'in-place overwritten binary must invalidate old stamp and re-patch');
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('audit fixes: macOS Intel x86-64 & Universal2 Fat Mach-O, Java .class rejection, shifted PE moduledata, bidirectional PE ASAR hash sync, and macOS symlink PID matching', () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ag-audit-fixes-3-'));
+  try {
+    // 1. Java .class (0xCAFEBABE, major version 61) must NEVER be misidentified as Universal Mach-O
+    const javaClass = Buffer.alloc(128, 0);
+    javaClass.writeUInt32BE(0xcafebabe, 0);
+    javaClass.writeUInt16BE(0, 4);
+    javaClass.writeUInt16BE(61, 6); // Java 17
+    const javaClassPath = path.join(tmp, 'Main.class');
+    fs.writeFileSync(javaClassPath, javaClass);
+    assert.equal(machoUnlock.isMachOBuffer(javaClass), false);
+    assert.equal(cliUnlock.isSupportedCliExecutable(javaClassPath), false);
+
+    // 2. macOS Intel x86-64 Mach-O & Universal2 (x86-64 + arm64) Fat Mach-O unlock
+    const fxMacX64 = buildMachOX64Fixture();
+    const macX64Path = path.join(tmp, 'language_server_macos_x64');
+    fs.writeFileSync(macX64Path, fxMacX64.buf, { mode: 0o755 });
+    const preX64 = machoUnlock.analyzeRegionUnlock(macX64Path);
+    assert.equal(preX64.ok, true, preX64.error);
+    assert.equal(preX64.arch, 'x86-64');
+    assert.equal(preX64.status, 'unpatched');
+    const appX64 = machoUnlock.applyRegionUnlock(macX64Path);
+    assert.equal(appX64.ok, true, appX64.error);
+    assert.equal(machoUnlock.analyzeRegionUnlock(macX64Path).status, 'patched');
+
+    const fxUniv = buildUniversalMachOFixture();
+    const univPath = path.join(tmp, 'agy_universal');
+    fs.writeFileSync(univPath, fxUniv.buf, { mode: 0o755 });
+    assert.equal(cliUnlock.isSupportedCliExecutable(univPath), true);
+    const preUniv = cliUnlock.analyzeAgyCli(univPath, { skipCodesign: true });
+    assert.equal(preUniv.status, 'unpatched');
+    assert.equal(preUniv.arch, 'universal(x86-64+arm64)');
+
+    const appUniv = cliUnlock.applyAgyCliUnlock({
+      binaryPath: univPath,
+      stateDir: path.join(tmp, 'univ-state'),
+      skipCodesign: true,
+    });
+    assert.equal(appUniv.ok, true, appUniv.error);
+    assert.equal(appUniv.changed, true);
+    const patchedUnivBuf = fs.readFileSync(univPath);
+    assert.equal((patchedUnivBuf.readUInt32LE(fxUniv.armRegionBranch) & 0xfc000000) >>> 0, 0x14000000);
+    assert.equal(patchedUnivBuf[fxUniv.x64RegionBranch], 0x90);
+    assert.equal(patchedUnivBuf[fxUniv.x64RegionBranch + 1], 0xe9);
+
+    // 3. Shifted PE32+ `runtime.moduledata` layout (`ftab` @ +0x98, `minpc` @ +0xc0, `text` @ +0xd0)
+    const fxPeShifted = buildPe64Fixture({ arch: 'x86-64' });
+    const dataOff = 0x4000;
+    const modOff = dataOff + 0x80;
+    const pclnVA = fxPeShifted.buf.readBigUInt64LE(modOff + 0x00);
+    const ftabVA = fxPeShifted.buf.readBigUInt64LE(modOff + 0x80);
+    const goTextVA = fxPeShifted.buf.readBigUInt64LE(modOff + 0xb0);
+    fxPeShifted.buf.fill(0, modOff, modOff + 0x100);
+    fxPeShifted.buf.writeBigUInt64LE(pclnVA, modOff + 0x00);
+    fxPeShifted.buf.writeBigUInt64LE(ftabVA, modOff + 0x98);
+    fxPeShifted.buf.writeBigUInt64LE(5n, modOff + 0xa0); // ftab.len
+    fxPeShifted.buf.writeBigUInt64LE(5n, modOff + 0xa8); // ftab.cap
+    fxPeShifted.buf.writeBigUInt64LE(goTextVA, modOff + 0xc0); // minpc
+    fxPeShifted.buf.writeBigUInt64LE(goTextVA + 0x800n, modOff + 0xc8); // maxpc
+    fxPeShifted.buf.writeBigUInt64LE(goTextVA, modOff + 0xd0); // text
+    const shiftedRes = peUnlock.analyzePeRegionUnlock(fxPeShifted.buf);
+    assert.equal(shiftedRes.ok, true, shiftedRes.error);
+    assert.equal(shiftedRes.goTextSource, 'pe_firstmoduledata');
+
+    // 4. Bidirectional Windows PE `INTEGRITY/ELECTRONASAR` sync (`value` before `file` + `default_app.asar` untouched)
+    const oldAsarHash = '1'.repeat(64);
+    const newAsarHash = '2'.repeat(64);
+    const defaultAsarHash = '3'.repeat(64);
+    const fxPeExe = buildPe64Fixture({ arch: 'x86-64' });
+    const customIntegrityJson = JSON.stringify([
+      { alg: 'SHA256', value: defaultAsarHash, file: 'resources\\default_app.asar' },
+      { alg: 'SHA256', value: oldAsarHash, file: 'resources\\app.asar' },
+    ]);
+    fxPeExe.buf.write(customIntegrityJson, 0x2000 + 0xc00, 'utf8');
+    const customExePath = path.join(tmp, 'Antigravity.exe');
+    fs.writeFileSync(customExePath, fxPeExe.buf);
+    const syncRes = peUnlock.syncWindowsExeAsarIntegrity(customExePath, oldAsarHash, newAsarHash);
+    assert.equal(syncRes.ok, true, syncRes.error);
+    assert.equal(syncRes.updated, true);
+    const syncedExeText = fs.readFileSync(customExePath).toString('latin1');
+    assert.ok(syncedExeText.includes(newAsarHash));
+    assert.ok(syncedExeText.includes(defaultAsarHash));
+    assert.equal(syncedExeText.includes(oldAsarHash), false);
+
+    // 5. macOS `detectRunningPids` resolves symlinked CLI `comm` back to real target binary
+    const realMacBin = fs.realpathSync(macX64Path);
+    const symMacBin = path.join(tmp, 'symlink-agy');
+    fs.symlinkSync(realMacBin, symMacBin);
+    const pidMap = unlockManager.detectRunningPids([realMacBin], {
+      platform: 'darwin',
+      spawnSync: () => ({ status: 0, stdout: `  4242 ${symMacBin}\n`, stderr: '' }),
+    });
+    assert.deepEqual(pidMap[realMacBin], [4242]);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('standalone Antigravity IDE adaptation: official path guards, <= 2.5.5 bundled language_server_* clone, and >= 2.6.0 shared ~/.gemini/bin/agy backend across Windows, macOS & Linux', () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ag-standalone-ide-'));
+  try {
+    // 1. Official read-only guards cover Antigravity IDE.app and hyphenated antigravity-ide paths
+    assert.equal(guards.isOfficialAntigravityPath('/Applications/Antigravity IDE.app/Contents/MacOS/Antigravity IDE'), true);
+    assert.equal(guards.isOfficialAntigravityPath('C:\\Users\\Alice\\AppData\\Local\\Programs\\Antigravity IDE\\Antigravity IDE.exe'), true);
+    assert.equal(guards.isOfficialAntigravityPath('C:\\Users\\Alice\\AppData\\Local\\Programs\\antigravity-ide\\Antigravity IDE.exe'), true);
+    assert.equal(guards.isOfficialAntigravityPath('/opt/antigravity-ide/antigravity-ide'), true);
+    assert.equal(guards.isOfficialAntigravityPath('/usr/share/antigravity-ide/antigravity-ide'), true);
+
+    const fxPe = buildPe64Fixture({ arch: 'x86-64' });
+    const fxElf = buildElf64X64PieFixture();
+
+    // 2. Legacy Antigravity IDE <= 2.5.5 (with bundled resources/app/extensions/antigravity/bin/language_server_windows_x64.exe)
+    const winHomeLegacy = path.join(tmp, 'win-legacy-home');
+    const winLocalLegacy = path.join(winHomeLegacy, 'AppData', 'Local');
+    const legacyIdeDir = path.join(winLocalLegacy, 'Programs', 'Antigravity IDE');
+    const legacyIdeLs = path.join(
+      legacyIdeDir,
+      'resources',
+      'app',
+      'extensions',
+      'antigravity',
+      'bin',
+      'language_server_windows_x64.exe'
+    );
+    fs.mkdirSync(path.dirname(legacyIdeLs), { recursive: true });
+    fs.writeFileSync(path.join(legacyIdeDir, 'Antigravity IDE.exe'), 'ide-shell');
+    fs.writeFileSync(legacyIdeLs, fxPe.buf);
+
+    assert.equal(
+      unlockManager.detectOfficialDesktopSourceDir({
+        platform: 'win32',
+        homeDir: winHomeLegacy,
+        localAppData: winLocalLegacy,
+      }),
+      path.resolve(legacyIdeDir)
+    );
+    const clonedLegacyDir = path.join(winLocalLegacy, 'Programs', 'Antigravity-Unlocked');
+    const legacyBuild = unlockManager.runBuildDesktop({
+      platform: 'win32',
+      homeDir: winHomeLegacy,
+      localAppData: winLocalLegacy,
+      appDir: clonedLegacyDir,
+    });
+    assert.equal(legacyBuild.ok, true);
+    assert.equal(legacyBuild.mode, 'cloned_desktop');
+    assert.equal(desktopUnlock.analyzeDesktopRegionUnlock(clonedLegacyDir).status, 'patched');
+    assert.equal(desktopUnlock.analyzeDesktopRegionUnlock(legacyIdeDir).status, 'unpatched');
+
+    // 3. Modern standalone Antigravity IDE >= 2.6.0 (no bundled language_server; spawns ~/.gemini/bin/agy[.exe] --hub)
+    const winHomeModern = path.join(tmp, 'win-modern-home');
+    const winLocalModern = path.join(winHomeModern, 'AppData', 'Local');
+    const winStateModern = path.join(winLocalModern, 'antigravity-region-unlock');
+    const modernIdeDir = path.join(winLocalModern, 'Programs', 'Antigravity IDE');
+    fs.mkdirSync(modernIdeDir, { recursive: true });
+    fs.writeFileSync(path.join(modernIdeDir, 'Antigravity IDE.exe'), 'ide-2.10-shell');
+
+    assert.equal(unlockManager.isStandaloneIdeInstallWithoutLs(modernIdeDir), true);
+    assert.equal(
+      unlockManager.detectOfficialDesktopSourceDir({
+        platform: 'win32',
+        homeDir: winHomeModern,
+        localAppData: winLocalModern,
+      }),
+      null
+    );
+    assert.equal(
+      unlockManager.detectStandaloneIdeWithoutBundledLs({
+        platform: 'win32',
+        homeDir: winHomeModern,
+        localAppData: winLocalModern,
+      }),
+      path.resolve(modernIdeDir)
+    );
+
+    // 3a. Before first launch (shared ~/.gemini/bin/agy.exe not downloaded yet) -> clear actionable guidance
+    assert.throws(
+      () =>
+        unlockManager.runBuildDesktop({
+          platform: 'win32',
+          homeDir: winHomeModern,
+          localAppData: winLocalModern,
+          stateDir: winStateModern,
+        }),
+      /Antigravity IDE 2\.6\+/
+    );
+
+    // 3b. Once ~/.gemini/bin/agy.exe exists -> `build-desktop` unlocks shared backend without creating redundant clone
+    const sharedWinAgy = vscodeUnlock.getVSCodeAgyBinaryPath({ homeDir: winHomeModern, platform: 'win32' });
+    fs.mkdirSync(path.dirname(sharedWinAgy), { recursive: true });
+    fs.writeFileSync(sharedWinAgy, fxPe.buf);
+
+    const modernBuild = unlockManager.runBuildDesktop({
+      platform: 'win32',
+      homeDir: winHomeModern,
+      localAppData: winLocalModern,
+      stateDir: winStateModern,
+    });
+    assert.equal(modernBuild.ok, true);
+    assert.equal(modernBuild.mode, 'shared_agy_backend');
+    assert.equal(modernBuild.status, 'patched');
+    assert.equal(modernBuild.changed, true);
+    assert.equal(
+      fs.existsSync(path.join(winLocalModern, 'Programs', 'Antigravity-Unlocked')),
+      false,
+      'Standalone IDE 2.6+ must not create a redundant cloned app directory'
+    );
+    assert.equal(peUnlock.analyzePeRegionUnlock(sharedWinAgy).status, 'patched');
+
+    // Recorded in manifest.json so `restore` rolls it back cleanly
+    const restoredModern = unlockManager.runBatchRestore({
+      platform: 'win32',
+      homeDir: winHomeModern,
+      stateDir: winStateModern,
+    });
+    assert.equal(restoredModern.ok, true);
+    assert.equal(Buffer.compare(fs.readFileSync(sharedWinAgy), fxPe.buf), 0);
+
+    // 3c. Linux `bash linux/build-unlocked-app.sh` & `node unlock.js status --strict` end-to-end on ~/opt/Antigravity-IDE
+    const linHome = path.join(tmp, 'lin-modern-home');
+    const linXdgData = path.join(linHome, '.local', 'share');
+    const linState = path.join(linHome, '.local', 'state', 'antigravity-region-unlock');
+    const linIdeDir = path.join(linHome, 'opt', 'Antigravity-IDE');
+    const linSharedAgy = path.join(linHome, '.gemini', 'bin', 'agy');
+    fs.mkdirSync(linIdeDir, { recursive: true });
+    fs.mkdirSync(path.dirname(linSharedAgy), { recursive: true });
+    fs.writeFileSync(path.join(linIdeDir, 'antigravity-ide'), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+    fs.writeFileSync(linSharedAgy, fxElf.buf, { mode: 0o755 });
+
+    const linEnv = {
+      ...process.env,
+      HOME: linHome,
+      XDG_DATA_HOME: linXdgData,
+      AG_REGION_UNLOCK_STATE_DIR: linState,
+      PATH: '/usr/local/bin:/usr/bin:/bin',
+    };
+    delete linEnv.AGY_CLI_BIN;
+
+    const rLinBash = spawnSync('bash', [path.join(ROOT, 'linux', 'build-unlocked-app.sh')], {
+      encoding: 'utf8',
+      env: linEnv,
+    });
+    assert.equal(rLinBash.status, 0, rLinBash.stderr + rLinBash.stdout);
+    assert.ok(rLinBash.stdout.includes('[ide-agy]'));
+    assert.equal(elfUnlock.analyzeElfRegionUnlock(linSharedAgy).status, 'patched');
+    assert.equal(fs.existsSync(path.join(linXdgData, 'Antigravity-Unlocked')), false);
+
+    // 3d. Coexistence: when BOTH Antigravity App (with language_server) AND Antigravity IDE 2.6+ are installed,
+    // `detectOfficialDesktopSourceDir` prioritizes Antigravity App so `build-desktop` still builds the App clone.
+    const appDirWithLs = path.join(winLocalModern, 'Programs', 'Antigravity');
+    fs.mkdirSync(path.join(appDirWithLs, 'resources', 'bin'), { recursive: true });
+    fs.writeFileSync(path.join(appDirWithLs, 'resources', 'bin', 'language_server.exe'), fxPe.buf);
+    assert.equal(
+      unlockManager.detectOfficialDesktopSourceDir({
+        platform: 'win32',
+        homeDir: winHomeModern,
+        localAppData: winLocalModern,
+      }),
+      path.resolve(appDirWithLs)
+    );
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});

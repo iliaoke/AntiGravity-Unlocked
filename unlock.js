@@ -2,7 +2,7 @@
 'use strict';
 /**
  * Unified zero-dependency Node.js CLI for Antigravity multi-client region unlock:
- *   node unlock.js status [--binary <path>] [--glob <pattern>] [--no-cli] [--no-vscode] [--no-desktop] [--no-hub] [--json]
+ *   node unlock.js status [--binary <path>] [--glob <pattern>] [--no-cli] [--no-vscode] [--no-desktop] [--no-hub] [--strict] [--json]
  *   node unlock.js patch [--dry-run] [--binary <path>] [--glob <pattern>] [--no-cli] [--no-vscode] [--no-desktop] [--no-hub] [--out <path>] [--quiet] [--json]
  *   node unlock.js restore [--binary <path>] [--force] [--quiet] [--json]
  *   node unlock.js build-desktop [--from <dir>] [--app <dir>] [--with-remote-ssh] [--create-shortcut] [--sign-identity <id>] [--stage-only] [--no-overwrite] [--json]
@@ -20,7 +20,6 @@
 
 const fs = require('fs');
 const os = require('os');
-const path = require('path');
 
 const desktopScript = require('./scripts/desktop-unlock');
 const cliScript = require('./scripts/cli-unlock');
@@ -115,6 +114,27 @@ function parseTargetFilterFlags(argv, extraFlags = {}) {
   return opts;
 }
 
+function evaluateDefaultStatusStrict(report) {
+  const discoveredStatuses = [];
+  if (report.cli && report.cli.found) {
+    discoveredStatuses.push(report.cli.status);
+  }
+  if (report.vscode && report.vscode.found) {
+    discoveredStatuses.push(report.vscode.status);
+  } else if (report.standaloneIde) {
+    discoveredStatuses.push(report.standaloneIde.backendStatus || 'not_downloaded');
+  }
+  if (report.desktopClonedApp) {
+    discoveredStatuses.push(report.desktopClonedApp.status);
+  }
+  if (Array.isArray(report.linuxHubServers)) {
+    for (const hub of report.linuxHubServers) {
+      discoveredStatuses.push(hub.status);
+    }
+  }
+  return discoveredStatuses.length > 0 && discoveredStatuses.every((st) => st === 'patched');
+}
+
 function runStatus(argv) {
   const usage = `${usagePrefix()} node unlock.js status [--binary <path>] [--glob <pattern>] [--no-cli] [--no-vscode] [--no-desktop] [--no-hub] [--strict] [--json]`;
   let opts;
@@ -173,12 +193,23 @@ function runStatus(argv) {
   const homeDir = os.homedir();
   const defaultWinAppDir = desktopUnlock.getDefaultClonedWindowsAppDir({ homeDir });
   const defaultLinuxAppDir = desktopUnlock.getDefaultClonedLinuxAppDir({ homeDir });
+  const vscodeReport = vscodeScript.runVSCodeAntigravityRegionUnlock({ action: 'analyze', homeDir });
+  const standaloneIdeDir = unlockManager.detectStandaloneIdeWithoutBundledLs({ homeDir });
+  const standaloneIde = standaloneIdeDir
+    ? {
+        installDir: standaloneIdeDir,
+        mode: 'shared_agy_backend',
+        sharedBackendPath: vscodeScript.getVSCodeAgyBinaryPath({ homeDir }),
+        backendStatus: vscodeReport.found ? vscodeReport.status : 'not_downloaded',
+      }
+    : null;
   const report = {
     platform: process.platform,
     arch: process.arch,
     stateDir: getUnlockStateDir({ ensureDir: false }),
     cli: cliScript.analyzeAgyCli(null, { homeDir }),
-    vscode: vscodeScript.runVSCodeAntigravityRegionUnlock({ action: 'analyze', homeDir }),
+    vscode: vscodeReport,
+    standaloneIde,
     desktopClonedApp: null,
     linuxHubServers: [],
     runningPids: {},
@@ -207,9 +238,11 @@ function runStatus(argv) {
   }
   report.runningPids = unlockManager.detectRunningPids(realCandidates);
 
+  const strictExitCode = opts.strict ? (evaluateDefaultStatusStrict(report) ? 0 : 1) : 0;
+
   if (opts.json) {
     console.log(JSON.stringify(report, null, 2));
-    return 0;
+    return strictExitCode;
   }
 
   const fmtPidSuffix = (p) => {
@@ -240,6 +273,11 @@ function runStatus(argv) {
           : 'not_found'
       }`
     );
+    if (report.standaloneIde) {
+      console.log(
+        `[Standalone IDE] ${report.standaloneIde.backendStatus} (${report.standaloneIde.installDir} -> ${report.standaloneIde.sharedBackendPath})`
+      );
+    }
     if (process.platform === 'darwin') {
       console.log(
         `[Desktop Copy]  ${
@@ -272,10 +310,10 @@ function runStatus(argv) {
         );
       }
     } else if (process.platform === 'linux') {
-      console.log('[Hub Server]    not_found (~/.antigravity-hub-server/bin/*/language_server)');
+      console.log('[Hub Server]    not_found (~/.antigravity-{hub-server,server}/bin/*/language_server)');
     }
   }
-  return 0;
+  return strictExitCode;
 }
 
 function runPatchCli(argv) {
@@ -372,7 +410,7 @@ function runRestoreCli(argv) {
   const usage = `${usagePrefix()} node unlock.js restore [--binary <path>] [--force] [--quiet] [--json]`;
   let opts;
   try {
-    opts = parseTargetFilterFlags(argv, { allowForce: true });
+    opts = parseTargetFilterFlags(argv, { allowForce: true, allowSkipCodesign: true });
   } catch (err) {
     console.error(err.message);
     console.error(usage);
@@ -403,7 +441,16 @@ function runRestoreCli(argv) {
     if (!r.ok) {
       console.error(`[failed]   ${r.path}  ${r.error}`);
     } else if (!quiet) {
-      console.log(`[restored] ${r.path} <- ${r.backup}`);
+      if (r.alreadyRestored) {
+        console.log(
+          tr(
+            `[skip]     ${r.path} 已处于原始未修补状态`,
+            `[skip]     ${r.path} is already restored to original state`
+          )
+        );
+      } else {
+        console.log(`[restored] ${r.path} <- ${r.backup}`);
+      }
     }
   }
 
@@ -473,6 +520,17 @@ function runBuildDesktopCli(argv) {
     const res = unlockManager.runBuildDesktop(opts);
     if (opts.json) {
       console.log(JSON.stringify(res, null, 2));
+    } else if (res.mode === 'shared_agy_backend') {
+      console.log(`[ide-agy] ${res.backend_binary} (${res.format} ${res.arch})  status=${res.status}`);
+      console.log(
+        tr(
+          `  独立版 IDE 目录:    ${res.source_dir}（v2.6+ 共享 ~/.gemini/bin/agy 后端，无需克隆壳层，可直接启动原版 Antigravity IDE）`,
+          `  standalone IDE dir: ${res.source_dir} (v2.6+ shares ~/.gemini/bin/agy backend; no app clone required, launch Antigravity IDE directly)`
+        )
+      );
+      if (res.backup) {
+        console.log(tr(`  备份文件:           ${res.backup}`, `  backup:             ${res.backup}`));
+      }
     } else {
       console.log(`[built]   ${res.app_dir}`);
       console.log(
@@ -1032,14 +1090,14 @@ function printHelp() {
     console.log(`Antigravity 多客户端独立地区解锁工具 v${unlockManager.TOOL_VERSION}（纯 Node.js 零外部依赖）
 
 子命令:
-  node unlock.js status [--binary <path>] [--glob <pattern>] [--no-cli] [--no-vscode] [--no-desktop] [--no-hub] [--json]
+  node unlock.js status [--binary <path>] [--glob <pattern>] [--no-cli] [--no-vscode] [--no-desktop] [--no-hub] [--strict] [--json]
       只读检测本机各客户端（agy CLI / VSCode 扩展 / 桌面克隆版 / Linux & WSL2 Hub）解锁状态与运行 PID
 
   node unlock.js patch [--dry-run] [--binary <path>] [--glob <pattern>] [--no-cli] [--no-vscode] [--no-desktop] [--no-hub] [--out <path>] [--quiet] [--json]
       一键备份（写入 manifest.json）并修补所有已发现或指定的目标二进制
 
   node unlock.js restore [--binary <path>] [--force] [--quiet] [--json]
-      从 manifest.json 备份清单校验 SHA-256 并原子还原全部或指定目标二进制
+      从 manifest.json 备份清单校验 SHA-256 并幂等原子还原全部或指定目标二进制
 
   node unlock.js build-desktop [--from <dir>] [--app <dir>] [--with-remote-ssh] [--create-shortcut] [--sign-identity <id>] [--stage-only] [--no-overwrite] [--json]
       只读克隆官方 Windows 11 / macOS / Linux 桌面端并生成独立地区解锁副本
@@ -1048,7 +1106,7 @@ function printHelp() {
       检测或修补已克隆的桌面端目录 (.app / Windows / Linux) 或 language_server[.exe]
 
   node unlock.js cli [--analyze|--apply] [--binary <path>] [--strict] [--json]
-      检测或修补本机 agy CLI（支持 Windows PE32+、macOS Mach-O / Homebrew wrapper、Linux ELF64）
+      检测或修补本机 agy CLI（支持 Windows PE32+、macOS Mach-O ARM64/x86-64/Universal2 / Homebrew wrapper、Linux ELF64）
 
   node unlock.js vscode [--analyze|--apply] [--binary <path>] [--json]
       检测或修补 Google Antigravity VSCode 扩展后端 (~/.gemini/bin/agy 或 %USERPROFILE%\\.gemini\\bin\\agy.exe)
@@ -1074,14 +1132,14 @@ function printHelp() {
   console.log(`Antigravity Standalone Multi-Client Region Unlocker v${unlockManager.TOOL_VERSION} (Pure Node.js, Zero Dependencies)
 
 Commands:
-  node unlock.js status [--binary <path>] [--glob <pattern>] [--no-cli] [--no-vscode] [--no-desktop] [--no-hub] [--json]
+  node unlock.js status [--binary <path>] [--glob <pattern>] [--no-cli] [--no-vscode] [--no-desktop] [--no-hub] [--strict] [--json]
       Read-only check of unlock status and running PIDs across agy CLI, VSCode Extension, Cloned Desktop, and Linux/WSL2 Hub
 
   node unlock.js patch [--dry-run] [--binary <path>] [--glob <pattern>] [--no-cli] [--no-vscode] [--no-desktop] [--no-hub] [--out <path>] [--quiet] [--json]
       Back up (recorded in manifest.json) and patch all discovered or specified client binaries
 
   node unlock.js restore [--binary <path>] [--force] [--quiet] [--json]
-      Verify SHA-256 against manifest.json backups and atomically restore all or specified binaries
+      Verify SHA-256 against manifest.json backups and idempotently restore all or specified binaries
 
   node unlock.js build-desktop [--from <dir>] [--app <dir>] [--with-remote-ssh] [--create-shortcut] [--sign-identity <id>] [--stage-only] [--no-overwrite] [--json]
       Clone official Windows 11 / macOS / Linux Desktop app read-only and build an isolated region-unlocked copy
@@ -1090,7 +1148,7 @@ Commands:
       Analyze or patch an existing cloned Desktop directory (.app / Windows / Linux) or language_server[.exe]
 
   node unlock.js cli [--analyze|--apply] [--binary <path>] [--strict] [--json]
-      Analyze or patch local agy CLI (supports Windows PE32+, macOS Mach-O / Homebrew wrapper, Linux ELF64)
+      Analyze or patch local agy CLI (supports Windows PE32+, macOS Mach-O ARM64/x86-64/Universal2 / Homebrew wrapper, Linux ELF64)
 
   node unlock.js vscode [--analyze|--apply] [--binary <path>] [--json]
       Analyze or patch Google Antigravity VSCode Extension backend (~/.gemini/bin/agy or %USERPROFILE%\\.gemini\\bin\\agy.exe)

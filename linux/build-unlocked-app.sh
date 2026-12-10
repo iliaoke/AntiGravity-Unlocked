@@ -2,9 +2,11 @@
 # Linux (x86-64 & ARM64 ELF64) 桌面端纯净地区解锁独立副本构建脚本（纯 Node.js 驱动）
 #
 # 机制与 macOS / Windows 11 桌面端完全对齐：
-#   1. 只读读取官方安装目录（/opt/Antigravity、/usr/share/antigravity 或自定义 .tar.gz 解压目录）
-#   2. 克隆至用户目录独立副本（默认 ~/.local/share/Antigravity-Unlocked，无需 sudo，不破坏系统包管理器）
-#   3. 通过 Node.js 对副本内 resources/bin/language_server 应用自适应 ELF64 地区解锁补丁
+#   1. 只读读取官方安装目录（/opt/Antigravity、/opt/antigravity-ide、/usr/share/antigravity 或自定义 .tar.gz 解压目录）
+#   2. 若为内置 language_server 的桌面版（Antigravity App 或 Antigravity IDE <= 2.5.5）：
+#      克隆至用户目录独立副本（默认 ~/.local/share/Antigravity-Unlocked）并修补 language_server
+#   3. 若为新版独立 Antigravity IDE (>= 2.6.0，不再内置 language_server，改调 ~/.gemini/bin/agy --hub)：
+#      无需冗余克隆壳层，自动委托 Node.js 解锁其共享后端 ~/.gemini/bin/agy
 #   4. 可选 --with-remote-ssh：向副本 app.asar 的 dist/remote/bootstrapScript.js 注入纯 Node.js 远端自动解锁钩子
 #   5. 可选 --create-shortcut：生成 ~/.local/share/applications/antigravity-unlocked.desktop 桌面菜单入口
 
@@ -60,7 +62,7 @@ usage() {
 用法: bash linux/build-unlocked-app.sh [选项]
 
 选项:
-  --from <path>           指定只读源目录（默认自动探测 /opt/Antigravity、/usr/share/antigravity、~/Antigravity-x64 等）
+  --from <path>           指定只读源目录（默认自动探测 /opt/Antigravity、/opt/antigravity-ide、/usr/share/antigravity、~/Antigravity-x64 等）
   --app <path>            指定输出独立目录（默认: ~/.local/share/Antigravity-Unlocked；严禁指向官方系统安装目录）
   --with-remote-ssh       可选：同时向副本 resources/app.asar 注入 Remote SSH 远端自动地区解锁钩子
   --create-shortcut       可选：在 ~/.local/share/applications/ 创建 Antigravity Unlocked 桌面启动器 (.desktop)
@@ -73,7 +75,7 @@ EOF
 Usage: bash linux/build-unlocked-app.sh [options]
 
 Options:
-  --from <path>           Specify read-only source directory (auto-detects /opt/Antigravity, /usr/share/antigravity, ~/Antigravity-x64, etc.)
+  --from <path>           Specify read-only source directory (auto-detects /opt/Antigravity, /opt/antigravity-ide, /usr/share/antigravity, ~/Antigravity-x64, etc.)
   --app <path>            Specify isolated output directory (default: ~/.local/share/Antigravity-Unlocked; never point to official system directories)
   --with-remote-ssh       Optional: inject Remote SSH Linux auto-unlock hook into cloned resources/app.asar
   --create-shortcut       Optional: create Antigravity Unlocked launcher (.desktop) under ~/.local/share/applications/
@@ -155,13 +157,22 @@ find_ls_in_dir() {
   return 1
 }
 
+is_standalone_ide_dir() {
+  local dir="$1"
+  [[ -f "$dir/antigravity-ide" || -f "$dir/Antigravity-IDE/antigravity-ide" ]]
+}
+
 is_official_linux_dir() {
   local target_abs
   target_abs="$(node -e 'const path=require("path"),os=require("os");let p=process.argv[1]||"";if(p==="~")p=os.homedir();else if(p.startsWith("~/"))p=path.join(os.homedir(),p.slice(2));process.stdout.write(path.resolve(p).replace(/\/+$/,"").toLowerCase());' "$1" 2>/dev/null || printf '%s' "$1" | tr '[:upper:]' '[:lower:]')"
   case "$target_abs" in
     /opt/antigravity|/opt/antigravity/*|/opt/antigravity.orig|/opt/antigravity.orig/*|\
+    /opt/antigravity-ide|/opt/antigravity-ide/*|/opt/antigravity-ide.orig|/opt/antigravity-ide.orig/*|\
+    "/opt/antigravity ide"|"/opt/antigravity ide/"*|"/opt/antigravity ide.orig"|"/opt/antigravity ide.orig/"*|\
     /usr/share/antigravity|/usr/share/antigravity/*|/usr/share/antigravity.orig|/usr/share/antigravity.orig/*|\
-    /usr/lib/antigravity|/usr/lib/antigravity/*|/usr/lib/antigravity.orig|/usr/lib/antigravity.orig/*)
+    /usr/share/antigravity-ide|/usr/share/antigravity-ide/*|/usr/share/antigravity-ide.orig|/usr/share/antigravity-ide.orig/*|\
+    /usr/lib/antigravity|/usr/lib/antigravity/*|/usr/lib/antigravity.orig|/usr/lib/antigravity.orig/*|\
+    /usr/lib/antigravity-ide|/usr/lib/antigravity-ide/*|/usr/lib/antigravity-ide.orig|/usr/lib/antigravity-ide.orig/*)
       return 0
       ;;
   esac
@@ -190,21 +201,40 @@ if [[ -z "$SRC" ]]; then
     "/opt/Antigravity"
     "/opt/antigravity.orig"
     "/opt/antigravity"
+    "/opt/antigravity-ide.orig"
+    "/opt/antigravity-ide"
+    "/opt/Antigravity-IDE.orig"
+    "/opt/Antigravity-IDE"
+    "/opt/Antigravity IDE.orig"
+    "/opt/Antigravity IDE"
     "/usr/share/antigravity.orig"
     "/usr/share/antigravity"
+    "/usr/share/antigravity-ide.orig"
+    "/usr/share/antigravity-ide"
     "/usr/lib/antigravity"
+    "/usr/lib/antigravity-ide"
     "$XDG_DATA_BASE/antigravity"
+    "$XDG_DATA_BASE/antigravity-ide"
     "$HOME/.local/opt/antigravity/current"
+    "$HOME/opt/Antigravity-IDE"
+    "$HOME/opt/Antigravity IDE"
     "$HOME/Antigravity-x64"
     "$HOME/Antigravity-arm64"
     "$HOME/Antigravity"
+    "$HOME/Antigravity-IDE"
+    "$HOME/Antigravity IDE"
   )
-  if command -v antigravity >/dev/null 2>&1; then
-    AG_BIN_REAL="$(readlink -f "$(command -v antigravity)" 2>/dev/null || true)"
-    if [[ -n "$AG_BIN_REAL" ]]; then
-      CANDIDATES+=("$(dirname "$AG_BIN_REAL")")
+  for bin_cmd in antigravity antigravity-ide; do
+    if command -v "$bin_cmd" >/dev/null 2>&1; then
+      AG_BIN_REAL="$(readlink -f "$(command -v "$bin_cmd")" 2>/dev/null || true)"
+      if [[ -n "$AG_BIN_REAL" ]]; then
+        AG_BIN_DIR="$(dirname "$AG_BIN_REAL")"
+        if [[ "$AG_BIN_DIR" != "/usr/bin" && "$AG_BIN_DIR" != "/usr/local/bin" && "$AG_BIN_DIR" != "/bin" ]]; then
+          CANDIDATES+=("$AG_BIN_DIR")
+        fi
+      fi
     fi
-  fi
+  done
   APP_REAL="$(readlink -f "$APP" 2>/dev/null || printf '%s' "$APP")"
   for cand in "${CANDIDATES[@]}"; do
     [[ -d "$cand" ]] || continue
@@ -215,6 +245,17 @@ if [[ -z "$SRC" ]]; then
       break
     fi
   done
+  if [[ -z "$SRC" ]]; then
+    for cand in "${CANDIDATES[@]}"; do
+      [[ -d "$cand" ]] || continue
+      CAND_REAL="$(readlink -f "$cand" 2>/dev/null || printf '%s' "$cand")"
+      [[ "$CAND_REAL" != "$APP_REAL" ]] || continue
+      if is_standalone_ide_dir "$cand"; then
+        SRC="$cand"
+        break
+      fi
+    done
+  fi
 fi
 
 [[ -n "$SRC" && -d "$SRC" ]] || {
@@ -222,10 +263,15 @@ fi
   exit 1
 }
 SRC_LS="$(find_ls_in_dir "$SRC" || true)"
-[[ -n "$SRC_LS" ]] || {
+if [[ -z "$SRC_LS" ]]; then
+  if is_standalone_ide_dir "$SRC"; then
+    DELEGATE_ARGS=("$ROOT_DIR/unlock.js" "build-desktop" "--from" "$SRC")
+    [[ $STAGE_ONLY -eq 1 ]] && DELEGATE_ARGS+=("--stage-only")
+    exec node "${DELEGATE_ARGS[@]}"
+  fi
   err_ln "源目录缺少 resources/bin/language_server: $SRC" "Source directory is missing resources/bin/language_server: $SRC"
   exit 1
-}
+fi
 
 if [[ $STAGE_ONLY -eq 0 ]]; then
   mkdir -p "$(dirname "$APP")"
@@ -282,7 +328,14 @@ fi
 
 mv "$STAGE" "$APP"
 
-if [[ $CREATE_SHORTCUT -eq 1 && -f "$APP/antigravity" ]]; then
+MAIN_ENTRY=""
+if [[ -f "$APP/antigravity" ]]; then
+  MAIN_ENTRY="$APP/antigravity"
+elif [[ -f "$APP/antigravity-ide" ]]; then
+  MAIN_ENTRY="$APP/antigravity-ide"
+fi
+
+if [[ $CREATE_SHORTCUT -eq 1 && -n "$MAIN_ENTRY" ]]; then
   DESKTOP_ENTRY_DIR="$XDG_DATA_BASE/applications"
   mkdir -p "$DESKTOP_ENTRY_DIR"
   DESKTOP_FILE="$DESKTOP_ENTRY_DIR/antigravity-unlocked.desktop"
@@ -293,7 +346,7 @@ if [[ $CREATE_SHORTCUT -eq 1 && -f "$APP/antigravity" ]]; then
 [Desktop Entry]
 Name=Antigravity Unlocked
 Comment=Google Antigravity Desktop (Region Unlocked Copy)
-Exec="$APP/antigravity" %F
+Exec="$MAIN_ENTRY" %F
 Icon=$ICON_PATH
 Terminal=false
 Type=Application
@@ -305,7 +358,7 @@ DESKTOP
 fi
 
 msg_ln "==> 已生成 Linux 纯净地区解锁桌面副本: $APP" "==> Built clean region-unlocked Linux Desktop copy: $APP"
-if [[ -f "$APP/antigravity" ]]; then
-  msg_ln "    启动入口: $APP/antigravity" "    Entry executable: $APP/antigravity"
+if [[ -n "$MAIN_ENTRY" ]]; then
+  msg_ln "    启动入口: $MAIN_ENTRY" "    Entry executable: $MAIN_ENTRY"
 fi
 msg_ln "    原版目录保持只读未修改: $SRC" "    Official source directory kept read-only and unmodified: $SRC"

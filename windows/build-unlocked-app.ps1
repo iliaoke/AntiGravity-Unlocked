@@ -93,7 +93,7 @@ function Test-OfficialWindowsInstallPath {
     param([string]$CandidatePath)
     if ([string]::IsNullOrWhiteSpace($CandidatePath)) { return $false }
     $full = [System.IO.Path]::GetFullPath($CandidatePath).TrimEnd('\', '/').ToLowerInvariant().Replace('\', '/')
-    $officialNames = @('antigravity', 'antigravity.orig', 'antigravity ide', 'antigravity ide.orig')
+    $officialNames = @('antigravity', 'antigravity.orig', 'antigravity ide', 'antigravity ide.orig', 'antigravity-ide', 'antigravity-ide.orig')
 
     $parts = @($full.Split('/') | Where-Object { $_ -ne '' })
     for ($i = 0; $i -lt $parts.Count; $i++) {
@@ -143,20 +143,30 @@ function Resolve-SourceAppDir {
     if (-not [string]::IsNullOrWhiteSpace($RequestedFrom)) {
         return [System.IO.Path]::GetFullPath($RequestedFrom)
     }
+    $dirNames = @(
+        "Antigravity.orig",
+        "Antigravity",
+        "antigravity",
+        "Antigravity IDE.orig",
+        "Antigravity IDE",
+        "antigravity-ide.orig",
+        "antigravity-ide"
+    )
     $candidates = @()
     if ($env:LOCALAPPDATA) {
-        $candidates += (Join-Path $env:LOCALAPPDATA "Programs\Antigravity.orig")
-        $candidates += (Join-Path $env:LOCALAPPDATA "Programs\Antigravity")
-        $candidates += (Join-Path $env:LOCALAPPDATA "Programs\antigravity")
+        foreach ($n in $dirNames) { $candidates += (Join-Path $env:LOCALAPPDATA "Programs\$n") }
     }
     if ($env:ProgramFiles) {
-        $candidates += (Join-Path $env:ProgramFiles "Antigravity.orig")
-        $candidates += (Join-Path $env:ProgramFiles "Antigravity")
+        foreach ($n in $dirNames) { $candidates += (Join-Path $env:ProgramFiles $n) }
     }
     $pf86 = [Environment]::GetEnvironmentVariable("ProgramFiles(x86)")
     if ($pf86) {
-        $candidates += (Join-Path $pf86 "Antigravity.orig")
-        $candidates += (Join-Path $pf86 "Antigravity")
+        foreach ($n in $dirNames) { $candidates += (Join-Path $pf86 $n) }
+    }
+    foreach ($c in $candidates) {
+        if ((Test-Path -LiteralPath $c -PathType Container) -and (Find-LanguageServerInAppDir -AppDir $c)) {
+            return [System.IO.Path]::GetFullPath($c)
+        }
     }
     foreach ($c in $candidates) {
         if (Test-Path -LiteralPath $c -PathType Container) {
@@ -245,6 +255,20 @@ if (-not (Test-Path -LiteralPath $Src -PathType Container)) {
 }
 $SrcLs = Find-LanguageServerInAppDir -AppDir $Src
 if (-not $SrcLs) {
+    $ideMarkers = @(
+        (Join-Path $Src "Antigravity IDE.exe"),
+        (Join-Path $Src "_\Antigravity IDE.exe")
+    )
+    $isStandaloneIde = $false
+    foreach ($m in $ideMarkers) {
+        if (Test-Path -LiteralPath $m -PathType Leaf) { $isStandaloneIde = $true; break }
+    }
+    if ($isStandaloneIde) {
+        $delegateArgs = @((Join-Path $RootDir "unlock.js"), "build-desktop", "--from", $Src)
+        if ($StageOnly) { $delegateArgs += "--stage-only" }
+        & $NodeCmd.Source @delegateArgs
+        exit $LASTEXITCODE
+    }
     throw (Select-Msg "源目录缺少 resources\bin\language_server.exe: $Src" "Source directory is missing resources\bin\language_server.exe: $Src")
 }
 
@@ -346,6 +370,7 @@ try {
 
     if ($CreateShortcut) {
         $FinalExe = Join-Path $App "Antigravity.exe"
+        if (-not (Test-Path -LiteralPath $FinalExe -PathType Leaf)) { $FinalExe = Join-Path $App "Antigravity IDE.exe" }
         if (Test-Path -LiteralPath $FinalExe -PathType Leaf) {
             $DesktopDir = [Environment]::GetFolderPath("Desktop")
             $LnkPath = Join-Path $DesktopDir "Antigravity Unlocked.lnk"

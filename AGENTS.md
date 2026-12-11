@@ -13,7 +13,7 @@
 
 ## 2. 目录与模块职责
 
-- `unlock.js`：统一 CLI 入口（支持 `status`、`patch`、`restore`、`build-desktop`、`desktop`、`cli`、`vscode`、`pe`、`elf`、`macho`、`locate`、`ssh-asar`、Linux `install-timer`/`uninstall-timer`/`timer-status`、Windows `install-task`/`uninstall-task`/`task-status`）。
+- `unlock.js`：全平台统一 CLI 入口（支持 `unlock`、`status`、`patch`、`restore`、`build-desktop`、`remove-desktop`、`desktop`、`cli`、`vscode`、`binary`、`locate`、`ssh-asar`、`install-schedule`/`uninstall-schedule`/`schedule-status`，并保留 `pe`/`elf`/`macho`、`install-timer`/`uninstall-timer`/`timer-status`、`install-task`/`uninstall-task`/`task-status` 向后兼容别名）。
 - `lib/`：
   - `binary-utils.js`：Go `.gopclntab` 扫描器与 `x86-64` / `ARM64` 的 `'free-tier'` 循环指令特征分析（区分 `allowedTiers` 白名单循环与 `ineligibleTiers` 地区限制循环，提供失败即熔断保护）。
   - `pe-unlock.js`：Windows 11 PE32+（`x86-64` & `ARM64`）解析、补丁、失效 Authenticode 签名表剥离、PE `CheckSum` 重算及 `Antigravity.exe` 内嵌 `INTEGRITY/ELECTRONASAR` 摘要同步。
@@ -23,7 +23,7 @@
   - `asar-minimal.js` / `ssh-asar-unlock.js`：零依赖 ASAR 解包与重打包（完整保留单文件分块 SHA-256 `integrity` 与 `unpacked` 目录元数据），向副本 `app.asar` 注入远端自动解锁钩子并同步 `Info.plist` / `.exe` 完整性摘要。
   - `guards.js`：官方桌面端与独立版 IDE 安装目录只读保护守卫（`isOfficialAntigravityPath` / `assertNotOfficialAntigravityApp`）及状态目录解析。
   - `manifest.js`：基于内容寻址的 `.orig` 备份校验（SHA-256）与 `manifest.json` 原子读写。
-  - `unlock-manager.js`：多目标自动发现、无依赖 `glob` 展开、运行中进程 PID 检测、批量 `patch` / 幂等 `restore`、跨平台 `build-desktop` 以及后台静默巡检计划任务（Linux `systemd --user` 与 Windows `schtasks`）。
+  - `unlock-manager.js`：多目标自动发现、无依赖 `glob` 展开、运行中进程 PID 检测、批量 `patch` / 幂等 `restore`、跨平台 `build-desktop` 以及跨平台后台静默巡检计划任务（Windows `schtasks`、macOS `launchd`、Linux `systemd --user`）。
   - `locale.js`：零依赖系统语言检测（`zh` / `en`，支持 `AG_LANG` 覆盖）与 `tr(zhText, enText)` 翻译辅助函数。
   - `diagnostics.js`：跨平台终端兼容性诊断日志格式化器（收集运行时环境、目标二进制元数据、Go 符号与候选分支摘要，严格遵守 `--json` / `--quiet` 与双语零混杂约束）。
   - `post-patch.js`：脚本执行完毕且成功修补后的 `求stars!!!` 终端输出与跨平台系统默认浏览器打开项目主页逻辑（含多步包装脚本防重去重与静默/非交互环境门控）。

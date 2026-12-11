@@ -8,25 +8,27 @@
 
 求Stars！！！
 
-面向 Google Antigravity 全客户端的跨平台国家/地区限制解锁工具，全面覆盖 **桌面端**、**`agy` CLI**、**VSCode 扩展后端** 以及 **Remote SSH / WSL2 服务端**。工具通过自适应二进制指令特征匹配定位并处理地区校验分支（不硬编码版本哈希或固定偏移），在三大桌面操作系统上统一采用原版只读保护、输出独立副本，**Node.js（`>= 18.18.0`）内置模块驱动**，支持 **Windows 11 (`x86-64` & `ARM64` PE32+)**、**macOS (`ARM64` / `Intel x86-64` / `Universal2` Mach-O)** 与 **Linux / WSL2 (`x86-64` & `arm64` ELF64)**。
+面向 Google Antigravity 全客户端的跨平台国家/地区限制解锁工具，全面覆盖 **桌面端**、**`agy` CLI**、**VSCode 扩展后端** 以及 **Remote SSH / WSL2 服务端**。工具通过自适应二进制指令特征匹配定位并处理地区校验分支（不硬编码版本哈希或固定偏移），在三大桌面操作系统上**全面统一 CLI 命令入口**——脚本会自动识别当前操作系统（`win32` / `darwin` / `linux`）并分发对应的容器解析、原版只读保护、签名/沙箱收尾、快捷方式与后台计划任务逻辑。**Node.js（`>= 18.18.0`）内置模块驱动**，零第三方依赖，支持 **Windows 11 (`x86-64` & `ARM64` PE32+)**、**macOS (`ARM64` / `Intel x86-64` / `Universal2` Mach-O)** 与 **Linux / WSL2 (`x86-64` & `arm64` ELF64)**。
 
 本项目最初分离自 [cli117/antigravity-hakimi](https://github.com/cli117/antigravity-hakimi) 的地区解锁核心并扩展了全平台适配，仅专注纯净的地区限制处理，不含界面注入、代理修改或其他附加改动。
 
-## 跨平台客户端总览
+## 跨平台统一架构与自动适配矩阵
 
 <p align="center">
   <img src="assets/client-matrix-zh.svg" alt="全平台客户端覆盖与双轨安全架构" width="100%">
 </p>
 
-| 系统平台 | 支持的客户端 | 推荐统一管理入口 | 备份与清单默认目录 (`manifest.json`) |
-| :--- | :--- | :--- | :--- |
-| Windows 11 (`x64` / `ARM64`) | 桌面端副本、`agy` CLI、VSCode 扩展 | `node unlock.js` / `windows\unlock-all.ps1` | `%LOCALAPPDATA%\antigravity-region-unlock\backups` |
-| macOS (`ARM64` / `x86-64` / `Universal2`) | 桌面端副本、`agy` CLI、VSCode 扩展 | `node unlock.js` / `macos/build-unlocked-app.sh` | `~/Library/Application Support/antigravity-region-unlock/backups` |
-| Linux / WSL2 (`x86-64` / `arm64`) | 桌面端副本、`agy` CLI、VSCode 扩展、Remote SSH / WSL2 `language_server` | `node unlock.js` / `linux/build-unlocked-app.sh` | `~/.local/state/antigravity-region-unlock/backups` |
+所有平台均使用**完全一致的 `node unlock.js` 命令**，脚本运行时自动按系统执行对应的底层逻辑：
+
+| 系统平台 | 统一入口命令 | 自动处理的二进制与收尾逻辑 | 默认桌面副本路径 | 后台自动巡检机制 (`install-schedule`) | 备份与清单默认目录 (`manifest.json`) |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| Windows 11 (`x64` / `ARM64`) | `node unlock.js` | PE32+ 补丁、清理失效 Authenticode 并重算 PE CheckSum、可选 `--self-sign`、`.lnk` 快捷方式 | `%LOCALAPPDATA%\Programs\Antigravity-Unlocked` | Windows 计划任务 (`schtasks`) | `%LOCALAPPDATA%\antigravity-region-unlock\backups` |
+| macOS (`ARM64` / `x86-64` / `Universal2`) | `node unlock.js` | Mach-O 补丁、Homebrew wrapper 穿透、原子替换刷新 inode、`codesign` 重签与去隔离属性 | `/Applications/Antigravity-Unlocked.app` | macOS `launchd` (`LaunchAgents`) | `~/Library/Application Support/antigravity-region-unlock/backups` |
+| Linux / WSL2 (`x86-64` / `arm64`) | `node unlock.js` | ELF64 PIE 补丁、非特权 `userns` 沙箱适配、`.desktop` 菜单入口、Remote SSH / WSL2 服务端自动发现 | `~/.local/share/Antigravity-Unlocked` | `systemd --user` 定时器（附 `cron` 降级） | `~/.local/state/antigravity-region-unlock/backups` |
 
 ## 快速开始（准备工作）
 
-在执行下方各平台使用指南中的命令前，请先完成以下准备步骤：
+在执行下方统一命令前，请先完成以下准备步骤：
 
 1. **确认 Node.js 环境**：确保本机已安装 [Node.js](https://nodejs.org/)（版本 `>= 18.18.0`；本项目零第三方依赖，**无需**执行 `npm install`）。
 2. **下载并解压源代码**：
@@ -35,300 +37,155 @@
      ```bash
      git clone https://github.com/iliaoke/AntiGravity-Unlocked.git
      ```
-3. **打开终端并进入项目目录**：
-   - **Windows 11**：打开解压后的项目文件夹（包含 `unlock.js` 的目录），在空白处右键选择 **在终端中打开**（打开 PowerShell）；或在已打开的 PowerShell 中执行 `cd` 切换到该目录：
-     ```powershell
-     cd C:\path\to\AntiGravity-Unlocked
-     ```
-   - **macOS / Linux / WSL2**：打开系统终端（Terminal），执行 `cd` 进入解压后的项目根目录：
-     ```bash
-     cd /path/to/AntiGravity-Unlocked
-     ```
-   - 可运行 `node -v` 确认 Node.js 版本不低于 `v18.18.0`，随后按下方对应系统指南执行命令即可（终端日志会根据系统语言环境自动切换中文或英文输出）。
+3. **打开终端并进入项目根目录**（包含 `unlock.js` 的目录）：
+   ```bash
+   cd /path/to/AntiGravity-Unlocked
+   node -v
+   ```
+   确认输出不低于 `v18.18.0` 后，即可直接运行下方**全平台通用命令**（终端日志会根据系统语言环境自动切换中文或英文输出，也可通过 `AG_LANG=zh` / `AG_LANG=en` 手动指定）。
 
 <p align="center">
   <img src="assets/terminal-preview-zh.svg" alt="antigravity-unlock 终端运行预览" width="100%">
 </p>
 
-## Windows 11 使用指南（修补与还原）
+## 全平台统一使用指南（Windows 11 / macOS / Linux & WSL2）
 
-<details>
-<summary><strong>点击展开 Windows 11 详细步骤（一键操作 / 桌面端 / <code>agy</code> CLI / VSCode 扩展）</strong></summary>
+> 以下所有命令在 **Windows PowerShell**、**macOS Terminal**、**Linux / WSL2 Shell** 中完全相同，脚本会自动识别当前操作系统并调用对应的平台处理逻辑。
 
-在 Windows 11 上修改或还原 `agy.exe` 与 VSCode 扩展前，请先关闭正在运行的 VSCode 与 `agy` 终端窗口，避免进程占用导致 `.exe` 文件被系统锁定。
-
-<details>
-<summary><strong>1. 全客户端一键操作（推荐）</strong></summary>
-
-```powershell
-# 查看所有客户端当前状态及运行中 PID
-node unlock.js status
-# 或使用 PowerShell 包装脚本：
-powershell -ExecutionPolicy Bypass -File .\windows\unlock-all.ps1 -Status
-
-# 一键修补全部（构建桌面端独立副本 + 修补 agy CLI + 修补 VSCode 扩展 + 生成桌面快捷方式）
-powershell -ExecutionPolicy Bypass -File .\windows\unlock-all.ps1 -Apply -BuildDesktop -CreateShortcut
-
-# 纯 Node.js CLI 一键修补与一键还原（基于 manifest.json 自动完成 SHA-256 完整性校验）
-node unlock.js patch
-node unlock.js restore
-
-# 可选：注册/移除 Windows 后台静默计划任务（防止客户端后台更新后覆盖补丁）
-node unlock.js install-task --interval-minutes 10
-node unlock.js task-status
-node unlock.js uninstall-task
-```
-
-</details>
-
-<details>
-<summary><strong>2. 桌面端 (<code>%LOCALAPPDATA%\Programs\Antigravity-Unlocked</code>)</strong></summary>
-
-原版官方目录（`%LOCALAPPDATA%\Programs\Antigravity` 或 `%ProgramFiles%\Antigravity`）全程只读保护、不做任何修改，脚本会克隆出独立副本并修补其中的 `resources\bin\language_server.exe`。
-
-- **修补（构建独立解锁副本）**：
-  ```powershell
-  # 方式 A：Node.js 一键克隆构建独立副本并生成桌面快捷方式
-  node unlock.js build-desktop --create-shortcut
-
-  # 方式 B：PowerShell 构建（可选注入纯 Node.js Remote SSH 远端自动解锁钩子并执行本机自签名）
-  powershell -ExecutionPolicy Bypass -File .\windows\build-unlocked-app.ps1 -CreateShortcut
-  powershell -ExecutionPolicy Bypass -File .\windows\build-unlocked-app.ps1 -WithRemoteSsh -SelfSign -CreateShortcut
-
-  # 单独检测或修补已有克隆目录
-  node unlock.js desktop --apply "$env:LOCALAPPDATA\Programs\Antigravity-Unlocked"
-  ```
-- **还原**：
-  原版客户端从未被修改，直接启动官方原版 Antigravity 即可；清理独立副本与桌面快捷方式（兼容 OneDrive 桌面重定向）：
-  ```powershell
-  Remove-Item "$env:LOCALAPPDATA\Programs\Antigravity-Unlocked" -Recurse -Force
-  Remove-Item (Join-Path ([Environment]::GetFolderPath("Desktop")) "Antigravity Unlocked.lnk") -Force -ErrorAction SilentlyContinue
-  ```
-
-</details>
-
-<details>
-<summary><strong>3. <code>agy</code> CLI (<code>%LOCALAPPDATA%\agy\bin\agy.exe</code>)</strong></summary>
-
-- **修补**：
-  ```powershell
-  # 自动备份至 backups\cli-unlock\ 并同步记录至 manifest.json
-  node unlock.js cli --apply
-  # 或通过批量命令仅修补 CLI：
-  node unlock.js patch --no-vscode --no-desktop
-  ```
-- **还原**：
-  ```powershell
-  # 如注册过计划任务请先执行 node unlock.js uninstall-task
-  node unlock.js restore --binary "$env:LOCALAPPDATA\agy\bin\agy.exe"
-  ```
-
-</details>
-
-<details>
-<summary><strong>4. VSCode 扩展后端 (<code>%USERPROFILE%\.gemini\bin\agy.exe</code>)</strong></summary>
-
-- **修补**（完成后重载 VSCode 窗口生效）：
-  ```powershell
-  # 自动独立备份至 backups\vscode-unlock\ 并同步记录至 manifest.json
-  node unlock.js vscode --apply
-  # 或通过批量命令仅修补 VSCode 扩展：
-  node unlock.js patch --no-cli --no-desktop
-  ```
-- **还原**：
-  ```powershell
-  # 从 manifest.json 校验并原子恢复原版（也可直接删除该 agy.exe 后重启 VSCode 自动重下官方原版）
-  node unlock.js restore --binary "$env:USERPROFILE\.gemini\bin\agy.exe"
-  ```
-
-</details>
-
-</details>
-
-## macOS 使用指南（修补与还原）
-
-<details>
-<summary><strong>点击展开 macOS 详细步骤（桌面端 / <code>agy</code> CLI / VSCode 扩展）</strong></summary>
-
-macOS 支持 Apple Silicon（`ARM64`）、Intel（`x86-64`）与 `Universal2` Mach-O。`node unlock.js restore` 在还原 Mach-O 可执行文件时会自动采用“先写入同目录临时文件再原子 `rename` 替换”的方式分配全新 inode，保留 Google 原始签名的同时避免 macOS 内核签名缓存（`cs_blob`）引发 `SIGKILL`。
-
-<details>
-<summary><strong>1. 桌面端 (<code>/Applications/Antigravity-Unlocked.app</code>)</strong></summary>
-
-官方 `/Applications/Antigravity.app` 全程受只读保护，工具会克隆出独立 `.app` 副本、修补 `Contents/Resources/bin/language_server` 并完成 `codesign` 重签名。
-
-- **修补（构建并重签独立副本）**：
-  ```bash
-  # 构建独立副本 /Applications/Antigravity-Unlocked.app
-  bash macos/build-unlocked-app.sh
-  # 或直接通过 Node.js 统一命令构建：
-  node unlock.js build-desktop
-
-  # 可选：同时向副本 app.asar 注入纯 Node.js Remote SSH 远端 Linux 自动解锁钩子并同步 Info.plist 摘要
-  bash macos/build-unlocked-app.sh --with-remote-ssh
-
-  # 只读检测全部客户端状态
-  node unlock.js status
-  ```
-- **还原**：
-  官方原版 `/Applications/Antigravity.app` 未做任何改动，直接使用原版并删除解锁副本即可：
-  ```bash
-  rm -rf /Applications/Antigravity-Unlocked.app
-  ```
-
-</details>
-
-<details>
-<summary><strong>2. <code>agy</code> CLI（<code>~/.local/bin/agy</code> 或 Homebrew Cask <code>antigravity-cli</code>）</strong></summary>
-
-- **修补**：
-  ```bash
-  # 自动解析 Homebrew wrapper、备份原文件（写入 manifest.json）并完成 ad-hoc 重签
-  node unlock.js cli --apply
-  ```
-- **还原**：
-  ```bash
-  # 方式 A：通过 Node.js 从 manifest.json 自动原子替换还原（自动解析 Homebrew wrapper 并刷新 inode）
-  node unlock.js restore --binary "$(command -v agy || echo ~/.local/bin/agy)"
-
-  # 方式 B：Homebrew Cask 安装也可直接重装官方原版
-  brew reinstall --cask antigravity-cli
-  ```
-
-</details>
-
-<details>
-<summary><strong>3. VSCode 扩展后端 (<code>~/.gemini/bin/agy</code>)</strong></summary>
-
-- **修补**（完成后重载 VSCode 窗口生效）：
-  ```bash
-  # 自动独立备份至 backups/vscode-unlock/、记录 manifest.json 并重签
-  node unlock.js vscode --apply
-  ```
-- **还原**：
-  ```bash
-  # 从备份清单原子替换恢复原版（保留 Google 原始签名并刷新 inode）
-  node unlock.js restore --binary ~/.gemini/bin/agy
-
-  # 若未留备份，也可删除 ~/.gemini/bin/agy 后重启 VSCode 让扩展自动重新下载原版
-  ```
-
-</details>
-
-</details>
-
-## Linux 与 WSL2 使用指南（修补与还原）
-
-<details>
-<summary><strong>点击展开 Linux 与 WSL2 详细步骤（一键操作 / 桌面端 / <code>agy</code> CLI / VSCode 扩展 / Remote SSH &amp; WSL2）</strong></summary>
-
-覆盖原生 Linux 图形桌面端（`/opt/Antigravity`、`/usr/share/antigravity` 或 `.tar.gz` 解压目录）、`agy` CLI、VSCode 扩展、Remote SSH 远端服务器（`~/.antigravity-hub-server/bin/*/language_server`）以及 Windows 11 桌面端在 WSL2 发行版内安装的后端（`~/.antigravity-server/bin/*/language_server`）。
-
-<details>
-<summary><strong>1. 全客户端一键操作（推荐）</strong></summary>
+### 1. 一键全客户端操作（推荐）
 
 ```bash
-# 查看本机桌面端副本、agy CLI、VSCode 扩展与 Hub/WSL2 language_server 状态及运行 PID
+# 查看本机所有客户端（桌面端副本 / agy CLI / VSCode 扩展 / Linux & WSL2 Hub）当前状态及运行中 PID
 node unlock.js status
 
-# 构建 Linux 桌面端独立解锁副本 (~/.local/share/Antigravity-Unlocked) 并生成应用菜单图标
-node unlock.js build-desktop --create-shortcut
-# 或使用 Bash 构建脚本：
-bash linux/build-unlocked-app.sh --create-shortcut
+# 全平台一键解锁：自动按当前系统构建桌面端独立副本（若已安装）+ 备份并修补全部本地客户端
+node unlock.js unlock --create-shortcut
 
-# 一键备份并修补全部已发现的目标（CLI / VSCode / 桌面克隆版 / Hub & WSL2）
+# 仅批量修补已发现的客户端二进制（不新建桌面端副本）
 node unlock.js patch
 
-# 一键从 manifest.json 备份清单校验 SHA-256 并还原全部已跟踪目标
+# 一键还原全部已跟踪的就地修补目标（基于 manifest.json 自动完成 SHA-256 完整性校验）
 node unlock.js restore
 
-# 可选：安装/查看/卸载 systemd 用户定时器（更新后每 10 分钟自动巡检补打）
-node unlock.js install-timer --interval-minutes 10
-node unlock.js timer-status
-node unlock.js uninstall-timer
+# 一键完全还原：还原所有已修补二进制 + 同步移除当前系统的桌面端独立副本与快捷方式
+node unlock.js restore --include-desktop
+```
+
+### 2. 按客户端单独操作（三端命令一致）
+
+<details>
+<summary><strong>桌面端独立副本（构建与清理）</strong></summary>
+
+官方桌面安装目录在三大系统上全程只读保护、不做任何修改，脚本会自动探测官方目录并克隆出独立副本，再按当前系统完成修补、重签/沙箱适配与快捷方式创建：
+
+```bash
+# 构建当前系统的桌面端独立解锁副本，并自动创建对应快捷方式（Windows .lnk / macOS 桌面替身 / Linux .desktop）
+node unlock.js build-desktop --create-shortcut
+
+# 可选：同时向副本 app.asar 注入纯 Node.js Remote SSH 远端 Linux 自动解锁钩子
+node unlock.js build-desktop --with-remote-ssh --create-shortcut
+
+# 可选：指定自定义官方源目录（如解压后的 .tar.gz / 自定义安装路径）
+node unlock.js build-desktop --from /path/to/Antigravity --create-shortcut
+
+# 平台可选签名参数（在其他系统上自动忽略）：
+#   Windows 11 本机自签名：node unlock.js build-desktop --self-sign --create-shortcut
+#   macOS 指定证书签名：   node unlock.js build-desktop --sign-identity "Developer ID Application: ..."
+
+# 仅检测或修补已存在的桌面端独立副本目录
+node unlock.js desktop --apply /path/to/Antigravity-Unlocked
+
+# 还原（安全移除当前系统的桌面端独立副本及快捷方式；官方原版从未被改动，可直接启动）
+node unlock.js remove-desktop
 ```
 
 </details>
 
 <details>
-<summary><strong>2. 桌面端 (<code>~/.local/share/Antigravity-Unlocked</code>)</strong></summary>
+<summary><strong><code>agy</code> CLI 与 VSCode 扩展后端</strong></summary>
 
-官方系统安装目录（`/opt/Antigravity`、`/opt/antigravity`、`/usr/share/antigravity`、`/usr/lib/antigravity`）全程只读保护，既无需 `sudo` 权限，也不会与 `apt` / `dnf` 系统包升级产生冲突。构建工具会自动探测官方目录、克隆到用户空间副本、适配非特权 `userns` 沙箱并修补 `resources/bin/language_server`。
+```bash
+# 单独修补 agy CLI（自动备份至 backups/cli-unlock/ 并记录 manifest.json；macOS 自动穿透 Homebrew wrapper）
+node unlock.js cli --apply
 
-- **修补（构建独立解锁副本）**：
-  ```bash
-  # Node.js 一键构建独立副本并创建桌面启动器 (.desktop)
-  node unlock.js build-desktop --create-shortcut
+# 单独修补 VSCode 扩展后端（~/.gemini/bin/agy 或 %USERPROFILE%\.gemini\bin\agy.exe；完成后重载 VSCode 窗口）
+node unlock.js vscode --apply
 
-  # 可选：从自定义 .tar.gz 解压目录克隆，并向副本 app.asar 注入纯 Node.js Remote SSH 自动解锁钩子
-  node unlock.js build-desktop --from ~/Downloads/Antigravity-x64 --with-remote-ssh --create-shortcut
-  # 或使用 Bash 脚本：
-  bash linux/build-unlocked-app.sh --from ~/Downloads/Antigravity-x64 --with-remote-ssh --create-shortcut
+# 或使用批量过滤器仅处理指定客户端
+node unlock.js patch --no-vscode --no-desktop --no-hub   # 仅修补 agy CLI
+node unlock.js patch --no-cli --no-desktop --no-hub      # 仅修补 VSCode 扩展
+node unlock.js patch --no-cli --no-vscode --no-desktop   # 仅修补 Linux Remote SSH Hub / WSL2 服务端
 
-  # 直接检测或修补已有克隆目录 / 自定义解压目录
-  node unlock.js desktop --apply ~/.local/share/Antigravity-Unlocked
-  ```
-- **还原**：
-  官方原版安装目录未做任何改动，直接启动原版应用并删除用户目录解锁副本与启动器即可：
-  ```bash
-  rm -rf "${XDG_DATA_HOME:-$HOME/.local/share}/Antigravity-Unlocked"
-  rm -f "${XDG_DATA_HOME:-$HOME/.local/share}/applications/antigravity-unlocked.desktop"
-  ```
+# 还原指定单个二进制（先卸载自动巡检定时任务，避免后台重新打补丁）
+node unlock.js restore --binary /path/to/agy
+```
 
 </details>
 
 <details>
-<summary><strong>3. <code>agy</code> CLI (<code>~/.local/bin/agy</code>)</strong></summary>
+<summary><strong>任意单文件二进制（自动识别 PE32+ / Mach-O / ELF64）</strong></summary>
 
-- **修补**：
-  ```bash
-  node unlock.js cli --apply
-  # 或通过批量命令仅修补 CLI：
-  node unlock.js patch --no-vscode --no-desktop --no-hub
-  ```
-- **还原**：
-  ```bash
-  # 若安装过定时器请先执行 node unlock.js uninstall-timer
-  node unlock.js restore --binary ~/.local/bin/agy
-  ```
+无需再区分 `pe`、`macho` 或 `elf` 子命令，`binary` 会根据文件魔数自动分发到对应格式引擎：
+
+```bash
+# 只读检测任意 Windows PE32+、macOS Mach-O 或 Linux ELF64 二进制
+node unlock.js binary --analyze /path/to/language_server
+
+# 直接修补任意 PE32+ / Mach-O / ELF64 二进制（如 WSL2 ~/.antigravity-server/bin/<版本号>/language_server）
+node unlock.js binary --apply /path/to/language_server
+```
 
 </details>
+
+### 3. 后台自动巡检定时任务（三端统一命令）
+
+防止客户端静默更新后覆盖补丁，使用同一组命令即可按当前系统自动配置对应的后台调度器（**Windows 11 → `schtasks` 计划任务**、**macOS → `launchd` LaunchAgent**、**Linux / WSL2 → `systemd --user` 定时器**）：
+
+```bash
+# 安装并启用后台静默自动巡检（默认每 10 分钟执行一次 node unlock.js patch --quiet）
+node unlock.js install-schedule --interval-minutes 10
+
+# 查看当前系统的定时任务运行状态
+node unlock.js schedule-status
+
+# 卸载并清理当前系统的后台定时任务
+node unlock.js uninstall-schedule
+```
+
+### 4. `npm` 快捷命令（全平台一致）
+
+```bash
+npm run status              # 等价于 node unlock.js status
+npm run unlock              # 等价于 node unlock.js unlock
+npm run patch               # 等价于 node unlock.js patch
+npm run restore             # 等价于 node unlock.js restore
+npm run build:desktop       # 等价于 node unlock.js build-desktop
+npm run remove:desktop      # 等价于 node unlock.js remove-desktop
+npm run unlock:cli          # 等价于 node unlock.js cli --apply
+npm run unlock:vscode       # 等价于 node unlock.js vscode --apply
+npm run schedule:install    # 等价于 node unlock.js install-schedule
+npm run schedule:status     # 等价于 node unlock.js schedule-status
+npm run schedule:uninstall  # 等价于 node unlock.js uninstall-schedule
+```
+
+## 各平台自动适配细节与注意事项
 
 <details>
-<summary><strong>4. VSCode 扩展后端 (<code>~/.gemini/bin/agy</code>)</strong></summary>
+<summary><strong>点击展开 Windows 11 / macOS / Linux &amp; WSL2 细节说明</strong></summary>
 
-- **修补**：
-  ```bash
-  node unlock.js vscode --apply
-  # 或通过批量命令仅修补 VSCode 扩展：
-  node unlock.js patch --no-cli --no-desktop --no-hub
-  ```
-- **还原**：
-  ```bash
-  node unlock.js restore --binary ~/.gemini/bin/agy
-  ```
-
-</details>
-
-<details>
-<summary><strong>5. Remote SSH Hub 与 WSL2 <code>language_server</code></strong></summary>
-
-- **修补**（完成后重启会话或重连 SSH / WSL2 生效）：
-  ```bash
-  # 自动扫描并修补 ~/.antigravity-hub-server 与 ~/.antigravity-server 下的全部版本
-  node unlock.js patch --no-cli --no-vscode --no-desktop
-
-  # 或指定单个 ELF64 文件直接修补：
-  node unlock.js elf --apply ~/.antigravity-server/bin/<版本号>/language_server
-  ```
-- **还原**：
-  ```bash
-  # 还原全部或指定路径的 language_server
-  node unlock.js restore
-  node unlock.js restore --binary ~/.antigravity-server/bin/<版本号>/language_server
-  ```
-
-</details>
+- **Windows 11**：
+  - 修改或还原 `agy.exe` 与 VSCode 扩展前，请先关闭正在运行的 VSCode 与 `agy` 终端窗口，避免文件被进程锁定。
+  - 官方安装目录（`%LOCALAPPDATA%\Programs\Antigravity` 或 `%ProgramFiles%\Antigravity`）受只读保护；`build-desktop` 自动清理失效 Authenticode 签名表并重算 PE `CheckSum`，传入 `--self-sign` 时会自动调用本机代码签名证书执行 Authenticode 自签名。
+- **macOS**：
+  - 支持 Apple Silicon（`ARM64`）、Intel（`x86-64`）与 `Universal2` Mach-O。
+  - `agy` CLI 自动穿透 Homebrew Cask wrapper；`restore` 与重签均通过同目录临时文件原子 `rename` 刷新 inode，避免 macOS 内核签名缓存（`cs_blob`）导致 `SIGKILL`。
+  - `build-desktop` 对独立 `.app` 自动执行内层 `language_server`（带 `--options runtime`）与外层包体（不带 `--deep`）分级重签，并移除 `com.apple.quarantine` 属性。
+- **Linux / WSL2**：
+  - 覆盖原生 Linux 桌面端（`/opt/Antigravity`、`/usr/share/antigravity`、`.tar.gz` 解压目录）、`agy` CLI、VSCode 扩展、Remote SSH 服务端（`~/.antigravity-hub-server/bin/*/language_server`）以及 WSL2 后端（`~/.antigravity-server/bin/*/language_server`）。
+  - `build-desktop` 自动克隆至 `~/.local/share/Antigravity-Unlocked`，无需 `sudo` 且不影响系统包管理升级，并自动适配非特权 `userns` 沙箱。
+  - 若 WSL2 / 容器环境未启用 `systemd --user` 总线，`install-schedule` 会自动给出可直接粘贴使用的 `cron` 降级命令。
+- **向后兼容**：
+  - 旧子命令别名（`pe` / `elf` / `macho`、`install-task`/`uninstall-task`/`task-status`、`install-timer`/`uninstall-timer`/`timer-status`）与 `windows/`、`macos/`、`linux/` 下的独立包装脚本均继续保留兼容。
 
 </details>
 
@@ -351,14 +208,16 @@ npm test
 
 ```mermaid
 flowchart TD
-    subgraph S1["1. 客户端入口与原版只读保护"]
-        D["桌面端 (Windows 11 / macOS / Linux)"] -->|"原版只读保护，克隆至独立副本"| LS["副本内 language_server / language_server.exe"]
+    subgraph S1["1. 全平台统一 CLI 与原版只读保护"]
+        CLI["统一命令: node unlock.js unlock / status / patch / restore / install-schedule"] -->|"按 process.platform 自动分发"| D["桌面端 (Windows 11 / macOS / Linux)"]
+        D -->|"原版只读保护，克隆至独立副本"| LS["副本内 language_server / language_server.exe"]
         D -.->|"可选 --with-remote-ssh"| ASAR["向副本 app.asar 注入纯 Node.js 远端自动解锁钩子"]
-        C["agy CLI / VSCode 扩展 / WSL2 与 Remote SSH"] -->|"生成原始 SHA-256 备份 (.orig 与 manifest.json)"| BIN["目标 agy / language_server 二进制"]
+        CLI --> C["agy CLI / VSCode 扩展 / WSL2 与 Remote SSH"]
+        C -->|"生成原始 SHA-256 备份 (.orig 与 manifest.json)"| BIN["目标 agy / language_server 二进制"]
     end
 
     subgraph S2["2. 跨平台容器与 Go 符号表解析 (Pure Node.js)"]
-        LS --> PARSE["解析 64 位二进制容器: PE32+ / Mach-O / ELF64"]
+        LS --> PARSE["自动识别 64 位二进制容器: PE32+ / Mach-O / ELF64"]
         BIN --> PARSE
         PARSE --> PCLN["扫描 Go .gopclntab 符号表"]
         PCLN -->|"兼容 PIE / ASLR: 从 firstmoduledata 反推 runtime.text 基址"| FN["精确定位 checkFreeTierEligibility / ValidateAndOnboardAccount"]
@@ -374,9 +233,9 @@ flowchart TD
 
     subgraph S4["4. 内存回读校验与平台完整性收尾"]
         PATCH --> VERIFY["内存二次回读重分析，校验补丁状态与偏移唯一性"]
-        VERIFY -->|"Windows 11 PE32+"| FIN_WIN["清理失效 Authenticode 签名表并重算 PE CheckSum"]
-        VERIFY -->|"macOS ARM64 Mach-O"| FIN_MAC["临时文件原子 rename 刷新 inode 并执行 codesign 重签"]
-        VERIFY -->|"Linux / WSL2 ELF64"| FIN_LIN["适配非特权 userns 沙箱并执行原子替换落盘"]
+        VERIFY -->|"Windows 11 PE32+"| FIN_WIN["清理失效 Authenticode 签名表、重算 PE CheckSum、可选自签名与 schtasks"]
+        VERIFY -->|"macOS Mach-O"| FIN_MAC["临时文件原子 rename 刷新 inode、codesign 重签与 launchd"]
+        VERIFY -->|"Linux / WSL2 ELF64"| FIN_LIN["适配非特权 userns 沙箱、原子替换落盘与 systemd --user"]
         ASAR -.->|"同步 Antigravity.exe 内嵌 ElectronAsar 摘要"| FIN_WIN
         ASAR -.->|"纯 Node.js 同步 Info.plist ElectronAsarIntegrity 摘要"| FIN_MAC
     end

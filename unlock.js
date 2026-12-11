@@ -1,21 +1,21 @@
 #!/usr/bin/env node
 'use strict';
 /**
- * Unified zero-dependency Node.js CLI for Antigravity multi-client region unlock:
+ * Unified zero-dependency Node.js CLI for Antigravity multi-client region unlock (Windows 11 / macOS / Linux & WSL2):
+ *   node unlock.js unlock [--from <dir>] [--app <dir>] [--with-remote-ssh] [--create-shortcut] [--sign-identity <id>] [--self-sign] [--cert-thumbprint <hex>] [--no-cli] [--no-vscode] [--no-desktop] [--no-hub] [--dry-run] [--quiet] [--json]
  *   node unlock.js status [--binary <path>] [--glob <pattern>] [--no-cli] [--no-vscode] [--no-desktop] [--no-hub] [--strict] [--json]
  *   node unlock.js patch [--dry-run] [--binary <path>] [--glob <pattern>] [--no-cli] [--no-vscode] [--no-desktop] [--no-hub] [--out <path>] [--quiet] [--json]
- *   node unlock.js restore [--binary <path>] [--force] [--quiet] [--json]
- *   node unlock.js build-desktop [--from <dir>] [--app <dir>] [--with-remote-ssh] [--create-shortcut] [--sign-identity <id>] [--stage-only] [--no-overwrite] [--json]
+ *   node unlock.js restore [--include-desktop] [--app <dir>] [--binary <path>] [--force] [--quiet] [--json]
+ *   node unlock.js build-desktop [--from <dir>] [--app <dir>] [--with-remote-ssh] [--create-shortcut] [--sign-identity <id>] [--self-sign] [--cert-thumbprint <hex>] [--stage-only] [--no-overwrite] [--json]
+ *   node unlock.js remove-desktop [--app <dir>] [--json]
  *   node unlock.js desktop <--analyze|--apply> <ClonedApp|language_server[.exe]> [--json]
  *   node unlock.js cli [--analyze|--apply] [--binary <path>] [--strict] [--json]
  *   node unlock.js vscode [--analyze|--apply] [--binary <path>] [--json]
- *   node unlock.js pe <--analyze|--apply> <pe_binary.exe> [--json]
- *   node unlock.js elf <--analyze|--apply> <elf_binary> [--json]
- *   node unlock.js macho <--analyze|--apply> <macho_binary> [--json]
+ *   node unlock.js binary <--analyze|--apply> <binary_path> [--json]
  *   node unlock.js locate [<binary>|--cli|--vscode] [--binary <path>] [--json]
  *   node unlock.js ssh-asar --src-asar <src> [--dest-asar <dest>] [--exe <ClonedAntigravity.exe>] [--plist <Contents/Info.plist>] [--json]
- *   node unlock.js install-timer [--interval-minutes <N>] | uninstall-timer | timer-status
- *   node unlock.js install-task [--interval-minutes <N>]  | uninstall-task  | task-status
+ *   node unlock.js install-schedule [--interval-minutes <N>] | uninstall-schedule | schedule-status
+ *   (Legacy aliases: pe | elf | macho, install-timer/uninstall-timer/timer-status, install-task/uninstall-task/task-status)
  */
 
 const fs = require('fs');
@@ -65,6 +65,8 @@ function parseTargetFilterFlags(argv, extraFlags = {}) {
     force: false,
     skipCodesign: false,
     outPath: null,
+    includeDesktop: false,
+    appDir: null,
   };
   let hasFilterFlag = false;
 
@@ -106,6 +108,12 @@ function parseTargetFilterFlags(argv, extraFlags = {}) {
       opts.skipCodesign = true;
     } else if (extraFlags.allowOut && a === '--out') {
       opts.outPath = readRequiredOptionValue(argv, i, '--out');
+      i++;
+    } else if (extraFlags.allowIncludeDesktop && a === '--include-desktop') {
+      opts.includeDesktop = true;
+    } else if (extraFlags.allowIncludeDesktop && a === '--app') {
+      opts.appDir = readRequiredOptionValue(argv, i, '--app');
+      opts.includeDesktop = true;
       i++;
     } else {
       throw new Error(tr(`未知参数: ${a}`, `Unknown option: ${a}`));
@@ -431,10 +439,10 @@ function runPatchCli(argv) {
 }
 
 function runRestoreCli(argv) {
-  const usage = `${usagePrefix()} node unlock.js restore [--binary <path>] [--force] [--quiet] [--json]`;
+  const usage = `${usagePrefix()} node unlock.js restore [--include-desktop] [--app <dir>] [--binary <path>] [--force] [--quiet] [--json]`;
   let opts;
   try {
-    opts = parseTargetFilterFlags(argv, { allowForce: true, allowSkipCodesign: true });
+    opts = parseTargetFilterFlags(argv, { allowForce: true, allowSkipCodesign: true, allowIncludeDesktop: true });
   } catch (err) {
     console.error(err.message);
     console.error(usage);
@@ -447,16 +455,33 @@ function runRestoreCli(argv) {
   }
 
   const res = unlockManager.runBatchRestore(opts);
+  let desktopCleanup = null;
+  if (opts.includeDesktop) {
+    try {
+      desktopCleanup = unlockManager.removeIsolatedDesktopCopy({ appDir: opts.appDir });
+    } catch (err) {
+      desktopCleanup = { ok: false, error: err.message || String(err) };
+    }
+  }
   const quiet = opts.quiet || opts.json;
+  const combinedOk =
+    (res.results.length > 0 ? res.ok : Boolean(desktopCleanup && desktopCleanup.ok && desktopCleanup.existed)) &&
+    (!desktopCleanup || desktopCleanup.ok);
 
   if (opts.json) {
-    console.log(JSON.stringify(res, null, 2));
-    return res.ok ? 0 : 1;
+    const payload = desktopCleanup
+      ? { ...res, ok: combinedOk, ...(combinedOk ? { error: null } : {}), desktopCleanup }
+      : res;
+    console.log(JSON.stringify(payload, null, 2));
+    return combinedOk ? 0 : 1;
   }
 
-  if (res.results.length === 0) {
+  if (res.results.length === 0 && !(desktopCleanup && desktopCleanup.ok && desktopCleanup.existed)) {
     if (!quiet) {
       console.log(res.error || tr('没有可还原的备份记录。', 'No backup records available to restore.'));
+    }
+    if (desktopCleanup && !desktopCleanup.ok) {
+      console.error(desktopCleanup.error);
     }
     return 1;
   }
@@ -479,7 +504,23 @@ function runRestoreCli(argv) {
     }
   }
 
-  return res.ok ? 0 : 1;
+  if (desktopCleanup) {
+    if (!desktopCleanup.ok) {
+      console.error(`[failed]   ${desktopCleanup.error}`);
+    } else if (!quiet) {
+      if (desktopCleanup.removedApp) {
+        console.log(tr(`[removed]  ${desktopCleanup.removedApp}`, `[removed]  ${desktopCleanup.removedApp}`));
+      }
+      if (desktopCleanup.removedShortcut) {
+        console.log(tr(`[removed]  ${desktopCleanup.removedShortcut}`, `[removed]  ${desktopCleanup.removedShortcut}`));
+      }
+      if (!desktopCleanup.existed) {
+        console.log(tr(`[skip]     未发现桌面端独立副本: ${desktopCleanup.appDir}`, `[skip]     No isolated desktop copy found: ${desktopCleanup.appDir}`));
+      }
+    }
+  }
+
+  return combinedOk ? 0 : 1;
 }
 
 function runBuildDesktopCli(argv) {
@@ -489,6 +530,8 @@ function runBuildDesktopCli(argv) {
     withRemoteSsh: false,
     createShortcut: false,
     signIdentity: '-',
+    selfSign: false,
+    certThumbprint: null,
     stageOnly: false,
     noOverwrite: false,
     skipCodesign: false,
@@ -512,6 +555,11 @@ function runBuildDesktopCli(argv) {
       } else if (a === '--sign-identity') {
         opts.signIdentity = readRequiredOptionValue(argv, i, '--sign-identity');
         i++;
+      } else if (a === '--self-sign') {
+        opts.selfSign = true;
+      } else if (a === '--cert-thumbprint') {
+        opts.certThumbprint = readRequiredOptionValue(argv, i, '--cert-thumbprint');
+        i++;
       } else if (a === '--stage-only') {
         opts.stageOnly = true;
       } else if (a === '--no-overwrite') {
@@ -529,14 +577,14 @@ function runBuildDesktopCli(argv) {
   } catch (err) {
     console.error(err.message);
     console.error(
-      `${usagePrefix()} node unlock.js build-desktop [--from <dir>] [--app <dir>] [--with-remote-ssh] [--create-shortcut] [--sign-identity <id>] [--stage-only] [--no-overwrite] [--json]`
+      `${usagePrefix()} node unlock.js build-desktop [--from <dir>] [--app <dir>] [--with-remote-ssh] [--create-shortcut] [--sign-identity <id>] [--self-sign] [--cert-thumbprint <hex>] [--stage-only] [--no-overwrite] [--json]`
     );
     return 2;
   }
 
   if (opts.help) {
     console.log(
-      `${usagePrefix()} node unlock.js build-desktop [--from <dir>] [--app <dir>] [--with-remote-ssh] [--create-shortcut] [--sign-identity <id>] [--stage-only] [--no-overwrite] [--json]`
+      `${usagePrefix()} node unlock.js build-desktop [--from <dir>] [--app <dir>] [--with-remote-ssh] [--create-shortcut] [--sign-identity <id>] [--self-sign] [--cert-thumbprint <hex>] [--stage-only] [--no-overwrite] [--json]`
     );
     return 0;
   }
@@ -1161,34 +1209,434 @@ function runWindowsTaskCli(sub, argv) {
   }
 }
 
+
+function runUnlockAllCli(argv) {
+  const usage = `${usagePrefix()} node unlock.js unlock [--from <dir>] [--app <dir>] [--with-remote-ssh] [--create-shortcut] [--sign-identity <id>] [--self-sign] [--cert-thumbprint <hex>] [--no-cli] [--no-vscode] [--no-desktop] [--no-hub] [--dry-run] [--quiet] [--json]`;
+  const opts = {
+    srcDir: null,
+    appDir: null,
+    withRemoteSsh: false,
+    createShortcut: false,
+    signIdentity: '-',
+    selfSign: false,
+    certThumbprint: null,
+    noOverwrite: false,
+    skipCodesign: false,
+    noCli: false,
+    noVscode: false,
+    noDesktop: false,
+    noHub: false,
+    dryRun: false,
+    quiet: false,
+    json: false,
+    help: false,
+  };
+
+  try {
+    for (let i = 0; i < argv.length; i++) {
+      const a = argv[i];
+      if (a === '--from') {
+        opts.srcDir = readRequiredOptionValue(argv, i, '--from');
+        i++;
+      } else if (a === '--app') {
+        opts.appDir = readRequiredOptionValue(argv, i, '--app');
+        i++;
+      } else if (a === '--with-remote-ssh') {
+        opts.withRemoteSsh = true;
+      } else if (a === '--create-shortcut') {
+        opts.createShortcut = true;
+      } else if (a === '--sign-identity') {
+        opts.signIdentity = readRequiredOptionValue(argv, i, '--sign-identity');
+        i++;
+      } else if (a === '--self-sign') {
+        opts.selfSign = true;
+      } else if (a === '--cert-thumbprint') {
+        opts.certThumbprint = readRequiredOptionValue(argv, i, '--cert-thumbprint');
+        i++;
+      } else if (a === '--no-overwrite') {
+        opts.noOverwrite = true;
+      } else if (a === '--skip-codesign') {
+        opts.skipCodesign = true;
+      } else if (a === '--no-cli') {
+        opts.noCli = true;
+      } else if (a === '--no-vscode') {
+        opts.noVscode = true;
+      } else if (a === '--no-desktop') {
+        opts.noDesktop = true;
+      } else if (a === '--no-hub') {
+        opts.noHub = true;
+      } else if (a === '--dry-run') {
+        opts.dryRun = true;
+      } else if (a === '--quiet' || a === '-q') {
+        opts.quiet = true;
+      } else if (a === '--json') {
+        opts.json = true;
+      } else if (a === '-h' || a === '--help') {
+        opts.help = true;
+      } else {
+        throw new Error(tr(`未知参数: ${a}`, `Unknown option: ${a}`));
+      }
+    }
+  } catch (err) {
+    console.error(err.message);
+    console.error(usage);
+    return 2;
+  }
+
+  if (opts.help) {
+    console.log(usage);
+    return 0;
+  }
+
+  try {
+    const res = unlockManager.runUnifiedUnlock(opts);
+    const quiet = opts.quiet || opts.json;
+
+    if (opts.json) {
+      console.log(JSON.stringify(res, null, 2));
+      return res.ok ? 0 : 1;
+    }
+
+    if (!quiet) {
+      if (res.desktop && !res.desktop.skipped) {
+        if (res.desktop.mode === 'shared_agy_backend') {
+          console.log(`[ide-agy] ${res.desktop.backend_binary} (${res.desktop.format} ${res.desktop.arch})  status=${res.desktop.status}`);
+        } else {
+          console.log(`[built]   ${res.desktop.app_dir}`);
+          console.log(tr(`  已修补服务二进制:   ${res.desktop.language_server} (${res.desktop.format} ${res.desktop.arch})`, `  patched LS:         ${res.desktop.language_server} (${res.desktop.format} ${res.desktop.arch})`));
+          if (res.desktop.desktop_entry) {
+            console.log(tr(`  桌面快捷方式:       ${res.desktop.desktop_entry}`, `  shortcut:           ${res.desktop.desktop_entry}`));
+          }
+        }
+      }
+
+      if (res.patch && res.patch.error) {
+        console.error(res.patch.error);
+      } else if (!res.hasAnyTarget) {
+        console.log(
+          tr(
+            '未发现可处理的 Antigravity 客户端目标（请确认已安装桌面端、agy CLI、VSCode 扩展或 WSL2/Remote SSH 服务端）。',
+            'No Antigravity client targets found (ensure Desktop, agy CLI, VSCode Extension, or WSL2/Remote SSH server is installed).'
+          )
+        );
+      }
+
+      for (const r of res.patch.results || []) {
+        if (!r.ok) {
+          console.error(`[failed]  ${r.path}  ${r.error || r.status}`);
+          printDiagnosticBlock(r, { command: opts.dryRun ? 'unlock --dry-run' : 'unlock', client: r.kind, json: opts.json, quiet: opts.quiet });
+        } else if (r.status === 'would_patch') {
+          console.log(`[dry-run] ${r.path}  ${r.currentBytes} -> ${r.patchedBytes} @ 0x${r.branchOffset.toString(16)}`);
+        } else if (!r.changed) {
+          console.log(tr(`[skip]    ${r.path} 已处于地区解锁状态`, `[skip]    ${r.path} is already region-unlocked`));
+        } else {
+          console.log(tr(`[patched] ${r.path}  备份=${r.backup}`, `[patched] ${r.path}  backup=${r.backup}`));
+        }
+      }
+
+      const pidEntries = Object.entries(res.patch.runningPids || {});
+      if (pidEntries.length > 0) {
+        console.log(
+          tr(
+            '\n提示: 以下目标仍在运行旧进程，重启 agy / VSCode / 重连 SSH 或 WSL2 后补丁生效：',
+            '\nNote: The following targets still have running processes; restart agy / VSCode or reconnect SSH / WSL2 to apply:'
+          )
+        );
+        for (const [real, pids] of pidEntries) {
+          console.log(`  PID ${pids.join(',')}  ${real}`);
+        }
+      }
+    }
+
+    const anyPatched =
+      (!res.desktop.skipped && res.desktop.ok) ||
+      (res.patch.results || []).some((r) => r.ok && r.status === 'patched');
+    if (res.ok && !opts.dryRun && anyPatched) {
+      notifyPatchSuccess({ quiet, json: opts.json });
+    }
+    return res.ok ? 0 : 1;
+  } catch (err) {
+    if (opts.json) {
+      console.log(JSON.stringify({ ok: false, error: err.message || String(err) }, null, 2));
+    } else {
+      console.error(err.message || String(err));
+      printDiagnosticBlock(err, { command: 'unlock', client: 'all', json: opts.json, quiet: opts.quiet });
+    }
+    return 1;
+  }
+}
+
+function runRemoveDesktopCli(argv) {
+  const usage = `${usagePrefix()} node unlock.js remove-desktop [--app <dir>] [--json]`;
+  let appDir = null;
+  let jsonOut = false;
+  try {
+    for (let i = 0; i < argv.length; i++) {
+      const a = argv[i];
+      if (a === '--app') {
+        appDir = readRequiredOptionValue(argv, i, '--app');
+        i++;
+      } else if (a === '--json') {
+        jsonOut = true;
+      } else if (a === '-h' || a === '--help') {
+        console.log(usage);
+        return 0;
+      } else {
+        throw new Error(tr(`未知参数: ${a}`, `Unknown option: ${a}`));
+      }
+    }
+  } catch (err) {
+    console.error(err.message);
+    console.error(usage);
+    return 2;
+  }
+
+  try {
+    const res = unlockManager.removeIsolatedDesktopCopy({ appDir });
+    if (jsonOut) {
+      console.log(JSON.stringify(res, null, 2));
+    } else if (!res.existed) {
+      console.log(tr(`未发现桌面端独立副本: ${res.appDir}`, `No isolated desktop copy found: ${res.appDir}`));
+    } else {
+      if (res.removedApp) {
+        console.log(tr(`已移除桌面端独立副本: ${res.removedApp}`, `Removed isolated desktop copy: ${res.removedApp}`));
+      }
+      if (res.removedShortcut) {
+        console.log(tr(`已移除快捷方式: ${res.removedShortcut}`, `Removed shortcut: ${res.removedShortcut}`));
+      }
+    }
+    return 0;
+  } catch (err) {
+    if (jsonOut) {
+      console.log(JSON.stringify({ ok: false, error: err.message || String(err) }, null, 2));
+    } else {
+      console.error(err.message || String(err));
+    }
+    return 1;
+  }
+}
+
+function runAutoBinaryCli(argv) {
+  const usage = `${usagePrefix()} node unlock.js binary <--analyze|--apply> <binary_path> [--json]`;
+  let mode = null;
+  let target = null;
+  let jsonOut = false;
+  for (let i = 0; i < argv.length; i++) {
+    const a = argv[i];
+    if (a === '--analyze') {
+      mode = 'analyze';
+      if (argv[i + 1] && !argv[i + 1].startsWith('--')) target = argv[++i];
+    } else if (a === '--apply') {
+      mode = 'apply';
+      if (argv[i + 1] && !argv[i + 1].startsWith('--')) target = argv[++i];
+    } else if (a === '--json') {
+      jsonOut = true;
+    } else if (a === '-h' || a === '--help') {
+      console.log(usage);
+      return 0;
+    } else if (!a.startsWith('-') && !target) {
+      target = a;
+    } else {
+      console.error(tr(`未知参数: ${a}`, `Unknown option: ${a}`));
+      return 2;
+    }
+  }
+  if (!mode || !target) {
+    console.error(usage);
+    return 2;
+  }
+  try {
+    const res =
+      mode === 'apply' ? unlockManager.patchBinaryFile(target) : unlockManager.analyzeBinaryFile(target);
+    const fmtLabel = res.kind === 'pe' ? 'PE32+' : res.kind === 'elf' ? 'ELF64' : 'Mach-O';
+    const arch = res.arch || (res.region && res.region.arch) || '?';
+    const branchOff = res.branchOffset ?? (res.region && res.region.branchOffset);
+    const branchHex = typeof branchOff === 'number' ? `0x${branchOff.toString(16)}` : '?';
+    if (jsonOut) {
+      console.log(JSON.stringify(res, null, 2));
+    } else if (!res.ok) {
+      console.error(res.error || (res.region && res.region.error) || tr(`${fmtLabel} 地区解锁失败`, `${fmtLabel} region unlock failed`));
+      printDiagnosticBlock(res, { command: `binary --${mode}`, client: res.kind, targetPath: target, json: jsonOut });
+    } else if (mode === 'analyze') {
+      console.log(`[${res.status}] ${res.targetPath} (${fmtLabel} ${arch}, branchOffset=${branchHex})`);
+    } else {
+      const already = res.alreadyPatched || res.modified === false;
+      console.log(
+        already
+          ? tr(`已处于地区解锁状态: ${res.targetPath}`, `already patched: ${res.targetPath}`)
+          : tr(
+              `已修补: ${res.targetPath} (${fmtLabel} ${arch} @ ${branchHex})`,
+              `patched: ${res.targetPath} (${fmtLabel} ${arch} @ ${branchHex})`
+            )
+      );
+    }
+    if (mode === 'apply' && res.ok) {
+      notifyPatchSuccess({ json: jsonOut });
+    }
+    return res.ok ? 0 : 1;
+  } catch (err) {
+    if (jsonOut) {
+      console.log(JSON.stringify({ ok: false, error: err.message || String(err) }, null, 2));
+    } else {
+      console.error(err.message || String(err));
+      printDiagnosticBlock(err, { command: `binary --${mode}`, client: 'binary', targetPath: target, json: jsonOut });
+    }
+    return 1;
+  }
+}
+
+function runUnifiedScheduleCli(sub, argv) {
+  const usage =
+    sub === 'install-schedule'
+      ? `${usagePrefix()} node unlock.js install-schedule [--interval-minutes <N>] [--json]`
+      : `${usagePrefix()} node unlock.js ${sub} [--json]`;
+  let parsed;
+  try {
+    parsed = parseIntervalCliArgs(argv, usage);
+    if (sub !== 'install-schedule' && argv.includes('--interval-minutes')) {
+      throw new Error(`${tr('未知参数: --interval-minutes', 'Unknown option: --interval-minutes')}\n${usage}`);
+    }
+  } catch (err) {
+    console.error(err.message);
+    return 2;
+  }
+  if (parsed.help) {
+    console.log(usage);
+    return 0;
+  }
+
+  try {
+    if (sub === 'install-schedule') {
+      const res = unlockManager.installSchedule({ intervalMinutes: parsed.intervalMinutes });
+      if (parsed.jsonOut) {
+        console.log(JSON.stringify(res, null, 2));
+      } else if (res.scheduler === 'schtasks') {
+        if (!res.ok) console.error(res.error);
+        else {
+          console.log(
+            tr(
+              `已注册 Windows 计划任务 ${res.taskName}（每 ${res.intervalMinutes} 分钟静默巡检一次）`,
+              `Registered Windows Scheduled Task ${res.taskName} (silent auto-check every ${res.intervalMinutes} minutes)`
+            )
+          );
+        }
+      } else if (res.scheduler === 'launchd') {
+        if (!res.ok) {
+          console.error(tr(`已写入 ${res.plistPath}，但 launchctl 加载失败: ${res.error}`, `Wrote ${res.plistPath}, but launchctl load failed: ${res.error}`));
+        } else {
+          console.log(
+            tr(
+              `已启用 macOS LaunchAgent ${res.label}（每 ${res.intervalMinutes} 分钟静默巡检一次）`,
+              `Enabled macOS LaunchAgent ${res.label} (silent auto-check every ${res.intervalMinutes} minutes)`
+            )
+          );
+          console.log(`  plist: ${res.plistPath}`);
+        }
+      } else {
+        if (!res.ok) {
+          console.error(tr(`已写入 ${res.servicePath} 和 ${res.timerPath}`, `Wrote ${res.servicePath} and ${res.timerPath}`));
+          console.error(tr('但 systemctl --user 启用失败（当前会话可能没有 systemd 用户总线）：', 'However, systemctl --user failed to enable the timer (user systemd bus may be unavailable):'));
+          console.error(`  ${res.systemctlError}`);
+          console.error(tr(`或改用 cron: ${res.cronFallback}`, `Or use cron instead: ${res.cronFallback}`));
+        } else {
+          console.log(
+            tr(
+              `已启用 ${unlockManager.SYSTEMD_SERVICE_NAME}.timer（每 ${res.intervalMinutes} 分钟自动巡检一次）`,
+              `Enabled ${unlockManager.SYSTEMD_SERVICE_NAME}.timer (auto-check every ${res.intervalMinutes} minutes)`
+            )
+          );
+          console.log(`  service: ${res.servicePath}`);
+          console.log(`  timer:   ${res.timerPath}`);
+        }
+      }
+      return res.ok ? 0 : 1;
+    }
+
+    if (sub === 'uninstall-schedule') {
+      const res = unlockManager.uninstallSchedule();
+      if (parsed.jsonOut) {
+        console.log(JSON.stringify(res, null, 2));
+      } else if (res.scheduler === 'schtasks') {
+        if (!res.ok) console.error(res.error);
+        else console.log(tr(`已移除 Windows 计划任务 ${res.taskName}`, `Removed Windows Scheduled Task ${res.taskName}`));
+      } else if (res.scheduler === 'launchd') {
+        if (res.removed.length > 0) {
+          console.log(tr(`已移除 macOS LaunchAgent: ${res.removed.join(', ')}`, `Removed macOS LaunchAgent: ${res.removed.join(', ')}`));
+        } else {
+          console.log(tr('没有已安装的 macOS LaunchAgent 定时任务。', 'No macOS LaunchAgent schedule is installed.'));
+        }
+      } else {
+        if (res.removed.length > 0) {
+          console.log(tr(`已移除: ${res.removed.join(', ')}`, `Removed: ${res.removed.join(', ')}`));
+        } else {
+          console.log(tr('没有已安装的 systemd 用户定时器。', 'No systemd user timer is installed.'));
+        }
+      }
+      return res.ok ? 0 : 1;
+    }
+
+    const res = unlockManager.statusSchedule();
+    if (parsed.jsonOut) {
+      console.log(JSON.stringify(res, null, 2));
+    } else if (res.scheduler === 'schtasks') {
+      if (res.stdout) console.log(res.stdout);
+      else if (res.stderr) console.error(res.stderr);
+    } else if (res.scheduler === 'launchd') {
+      console.log(`plist: ${res.plistPath} ${res.plistExists ? tr('(已存在)', '(exists)') : tr('(缺失)', '(missing)')}`);
+      if (res.stdout) console.log(res.stdout);
+      else if (res.stderr) console.error(res.stderr);
+    } else {
+      console.log(`service: ${res.servicePath} ${res.serviceExists ? tr('(已存在)', '(exists)') : tr('(缺失)', '(missing)')}`);
+      console.log(`timer:   ${res.timerPath} ${res.timerExists ? tr('(已存在)', '(exists)') : tr('(缺失)', '(missing)')}`);
+      if (res.stdout) console.log(res.stdout);
+      else if (res.stderr) console.error(res.stderr);
+    }
+    return res.ok ? 0 : 1;
+  } catch (err) {
+    if (parsed.jsonOut) {
+      console.log(JSON.stringify({ ok: false, error: err.message || String(err) }, null, 2));
+    } else {
+      console.error(err.message || String(err));
+      printDiagnosticBlock(err, { command: sub, client: 'schedule', json: parsed.jsonOut });
+    }
+    return 1;
+  }
+}
+
 function printHelp() {
   if (isChineseLocale()) {
-    console.log(`Antigravity 多客户端独立地区解锁工具 v${unlockManager.TOOL_VERSION}（纯 Node.js 零外部依赖）
+    console.log(`Antigravity 多客户端独立地区解锁工具 v${unlockManager.TOOL_VERSION}（纯 Node.js 零外部依赖，全平台统一命令）
 
 子命令:
+  node unlock.js unlock [--from <dir>] [--app <dir>] [--with-remote-ssh] [--create-shortcut] [--sign-identity <id>] [--self-sign] [--cert-thumbprint <hex>] [--no-cli] [--no-vscode] [--no-desktop] [--no-hub] [--dry-run] [--quiet] [--json]
+      全平台一键解锁：自动按当前系统构建桌面端独立副本（若已安装）并备份修补全部已发现的客户端目标
+
   node unlock.js status [--binary <path>] [--glob <pattern>] [--no-cli] [--no-vscode] [--no-desktop] [--no-hub] [--strict] [--json]
       只读检测本机各客户端（agy CLI / VSCode 扩展 / 桌面克隆版 / Linux & WSL2 Hub）解锁状态与运行 PID
 
   node unlock.js patch [--dry-run] [--binary <path>] [--glob <pattern>] [--no-cli] [--no-vscode] [--no-desktop] [--no-hub] [--out <path>] [--quiet] [--json]
       一键备份（写入 manifest.json）并修补所有已发现或指定的目标二进制
 
-  node unlock.js restore [--binary <path>] [--force] [--quiet] [--json]
-      从 manifest.json 备份清单校验 SHA-256 并幂等原子还原全部或指定目标二进制
+  node unlock.js restore [--include-desktop] [--app <dir>] [--binary <path>] [--force] [--quiet] [--json]
+      从 manifest.json 备份清单校验 SHA-256 并幂等原子还原全部或指定目标二进制（加 --include-desktop 同步移除桌面端独立副本与快捷方式）
 
-  node unlock.js build-desktop [--from <dir>] [--app <dir>] [--with-remote-ssh] [--create-shortcut] [--sign-identity <id>] [--stage-only] [--no-overwrite] [--json]
-      只读克隆官方 Windows 11 / macOS / Linux 桌面端并生成独立地区解锁副本
+  node unlock.js build-desktop [--from <dir>] [--app <dir>] [--with-remote-ssh] [--create-shortcut] [--sign-identity <id>] [--self-sign] [--cert-thumbprint <hex>] [--stage-only] [--no-overwrite] [--json]
+      只读克隆官方 Windows 11 / macOS / Linux 桌面端并生成独立地区解锁副本（自动按系统执行重签、沙箱适配与快捷方式创建）
+
+  node unlock.js remove-desktop [--app <dir>] [--json]
+      安全移除当前系统的桌面端独立解锁副本及对应快捷方式（官方原版目录全程只读保护）
 
   node unlock.js desktop <--analyze|--apply> <ClonedApp|language_server[.exe]> [--json]
       检测或修补已克隆的桌面端目录 (.app / Windows / Linux) 或 language_server[.exe]
 
   node unlock.js cli [--analyze|--apply] [--binary <path>] [--strict] [--json]
-      检测或修补本机 agy CLI（支持 Windows PE32+、macOS Mach-O ARM64/x86-64/Universal2 / Homebrew wrapper、Linux ELF64）
+      检测或修补本机 agy CLI（自动适配 Windows PE32+、macOS Mach-O / Homebrew wrapper、Linux ELF64）
 
   node unlock.js vscode [--analyze|--apply] [--binary <path>] [--json]
       检测或修补 Google Antigravity VSCode 扩展后端 (~/.gemini/bin/agy 或 %USERPROFILE%\\.gemini\\bin\\agy.exe)
 
-  node unlock.js pe | elf | macho <--analyze|--apply> <binary_path> [--json]
-      直接检测或修补任意 Windows PE32+、Linux ELF64 或 macOS Mach-O 二进制
+  node unlock.js binary <--analyze|--apply> <binary_path> [--json]
+      自动识别二进制格式（PE32+ / Mach-O / ELF64）并直接检测或修补（兼容旧别名: pe / elf / macho）
 
   node unlock.js locate [<binary>|--cli|--vscode] [--binary <path>] [--json]
       只读定位并打印目标二进制的 Go .gopclntab 地区校验符号地址与分支偏移
@@ -1196,41 +1644,45 @@ function printHelp() {
   node unlock.js ssh-asar --src-asar <src> [--dest-asar <dest>] [--exe <Antigravity.exe>] [--plist <Info.plist>] [--json]
       向桌面端副本 app.asar 注入纯 Node.js Remote SSH 远端 Linux 自动解锁钩子并同步完整性摘要
 
-  node unlock.js install-timer [--interval-minutes <N>] | uninstall-timer | timer-status
-      Linux / WSL2: 安装、卸载或查看 systemd 用户自动巡检定时器
-
-  node unlock.js install-task [--interval-minutes <N>] | uninstall-task | task-status
-      Windows 11: 注册、移除或查看 Windows 计划任务自动巡检
+  node unlock.js install-schedule [--interval-minutes <N>] | uninstall-schedule | schedule-status [--json]
+      全平台自动巡检后台定时任务（Windows 计划任务 / macOS launchd / Linux systemd --user 自动适配）
+      兼容旧别名: install-task/uninstall-task/task-status (Windows) | install-timer/uninstall-timer/timer-status (Linux)
 `);
     return;
   }
 
-  console.log(`Antigravity Standalone Multi-Client Region Unlocker v${unlockManager.TOOL_VERSION} (Pure Node.js, Zero Dependencies)
+  console.log(`Antigravity Standalone Multi-Client Region Unlocker v${unlockManager.TOOL_VERSION} (Pure Node.js, Zero Dependencies, Unified Cross-Platform CLI)
 
 Commands:
+  node unlock.js unlock [--from <dir>] [--app <dir>] [--with-remote-ssh] [--create-shortcut] [--sign-identity <id>] [--self-sign] [--cert-thumbprint <hex>] [--no-cli] [--no-vscode] [--no-desktop] [--no-hub] [--dry-run] [--quiet] [--json]
+      One-command all-in-one unlock: automatically builds isolated Desktop copy (if installed) and backs up & patches all discovered local clients
+
   node unlock.js status [--binary <path>] [--glob <pattern>] [--no-cli] [--no-vscode] [--no-desktop] [--no-hub] [--strict] [--json]
       Read-only check of unlock status and running PIDs across agy CLI, VSCode Extension, Cloned Desktop, and Linux/WSL2 Hub
 
   node unlock.js patch [--dry-run] [--binary <path>] [--glob <pattern>] [--no-cli] [--no-vscode] [--no-desktop] [--no-hub] [--out <path>] [--quiet] [--json]
       Back up (recorded in manifest.json) and patch all discovered or specified client binaries
 
-  node unlock.js restore [--binary <path>] [--force] [--quiet] [--json]
-      Verify SHA-256 against manifest.json backups and idempotently restore all or specified binaries
+  node unlock.js restore [--include-desktop] [--app <dir>] [--binary <path>] [--force] [--quiet] [--json]
+      Verify SHA-256 against manifest.json backups and idempotently restore all or specified binaries (pass --include-desktop to also remove cloned Desktop copy & shortcut)
 
-  node unlock.js build-desktop [--from <dir>] [--app <dir>] [--with-remote-ssh] [--create-shortcut] [--sign-identity <id>] [--stage-only] [--no-overwrite] [--json]
-      Clone official Windows 11 / macOS / Linux Desktop app read-only and build an isolated region-unlocked copy
+  node unlock.js build-desktop [--from <dir>] [--app <dir>] [--with-remote-ssh] [--create-shortcut] [--sign-identity <id>] [--self-sign] [--cert-thumbprint <hex>] [--stage-only] [--no-overwrite] [--json]
+      Clone official Windows 11 / macOS / Linux Desktop app read-only and build an isolated region-unlocked copy (auto-handles signing, sandbox, and shortcuts per OS)
+
+  node unlock.js remove-desktop [--app <dir>] [--json]
+      Safely remove the isolated Desktop copy and its shortcut for the current OS (official installation remains untouched)
 
   node unlock.js desktop <--analyze|--apply> <ClonedApp|language_server[.exe]> [--json]
       Analyze or patch an existing cloned Desktop directory (.app / Windows / Linux) or language_server[.exe]
 
   node unlock.js cli [--analyze|--apply] [--binary <path>] [--strict] [--json]
-      Analyze or patch local agy CLI (supports Windows PE32+, macOS Mach-O ARM64/x86-64/Universal2 / Homebrew wrapper, Linux ELF64)
+      Analyze or patch local agy CLI (auto-handles Windows PE32+, macOS Mach-O / Homebrew wrapper, Linux ELF64)
 
   node unlock.js vscode [--analyze|--apply] [--binary <path>] [--json]
       Analyze or patch Google Antigravity VSCode Extension backend (~/.gemini/bin/agy or %USERPROFILE%\\.gemini\\bin\\agy.exe)
 
-  node unlock.js pe | elf | macho <--analyze|--apply> <binary_path> [--json]
-      Directly analyze or patch any Windows PE32+, Linux ELF64, or macOS Mach-O binary
+  node unlock.js binary <--analyze|--apply> <binary_path> [--json]
+      Auto-detect container format (PE32+ / Mach-O / ELF64) and directly analyze or patch any binary (legacy aliases: pe / elf / macho)
 
   node unlock.js locate [<binary>|--cli|--vscode] [--binary <path>] [--json]
       Read-only locate and print Go .gopclntab region-check symbol addresses and branch offsets
@@ -1238,11 +1690,9 @@ Commands:
   node unlock.js ssh-asar --src-asar <src> [--dest-asar <dest>] [--exe <Antigravity.exe>] [--plist <Info.plist>] [--json]
       Inject pure Node.js Remote SSH Linux auto-unlock hook into cloned app.asar and sync integrity digests
 
-  node unlock.js install-timer [--interval-minutes <N>] | uninstall-timer | timer-status
-      Linux / WSL2: install, remove, or check systemd user auto-repair timer
-
-  node unlock.js install-task [--interval-minutes <N>] | uninstall-task | task-status
-      Windows 11: register, remove, or check Windows Scheduled Task auto-repair
+  node unlock.js install-schedule [--interval-minutes <N>] | uninstall-schedule | schedule-status [--json]
+      Cross-platform background auto-repair scheduler (auto-dispatches to Windows schtasks, macOS launchd, or Linux systemd --user)
+      Legacy aliases: install-task/uninstall-task/task-status (Windows) | install-timer/uninstall-timer/timer-status (Linux)
 `);
 }
 
@@ -1257,18 +1707,24 @@ function main(argv = process.argv.slice(2)) {
     return 0;
   }
   const rest = argv.slice(1);
+  if (sub === 'unlock' || sub === 'all') return runUnlockAllCli(rest);
   if (sub === 'status') return runStatus(rest);
   if (sub === 'patch') return runPatchCli(rest);
   if (sub === 'restore') return runRestoreCli(rest);
   if (sub === 'build-desktop') return runBuildDesktopCli(rest);
+  if (sub === 'remove-desktop' || sub === 'clean-desktop') return runRemoveDesktopCli(rest);
   if (sub === 'locate') return runLocateCli(rest);
   if (sub === 'desktop') return desktopScript.runCli(rest);
   if (sub === 'cli') return cliScript.runCli(rest);
   if (sub === 'vscode') return vscodeScript.main(rest);
+  if (sub === 'binary') return runAutoBinaryCli(rest);
   if (sub === 'pe') return runPeCli(rest);
   if (sub === 'elf') return runElfCli(rest);
   if (sub === 'macho') return runMachoCli(rest);
   if (sub === 'ssh-asar') return runSshAsarCli(rest);
+  if (sub === 'install-schedule' || sub === 'uninstall-schedule' || sub === 'schedule-status') {
+    return runUnifiedScheduleCli(sub, rest);
+  }
   if (sub === 'install-timer' || sub === 'uninstall-timer' || sub === 'timer-status') {
     return runLinuxTimerCli(sub, rest);
   }

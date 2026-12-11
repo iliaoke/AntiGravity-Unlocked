@@ -2792,3 +2792,205 @@ test('cross-platform compatibility diagnostics: structured terminal logs across 
     fs.rmSync(tmp, { recursive: true, force: true });
   }
 });
+
+test('unified cross-platform CLI: unlock, binary auto-detect, remove-desktop, restore --include-desktop, and OS-dispatched schedule (Windows/macOS/Linux)', () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ag-unified-cli-'));
+  try {
+    // 1. Unified package.json scripts use cross-platform `node unlock.js`
+    const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'));
+    for (const [k, cmd] of Object.entries(pkg.scripts)) {
+      if (k === 'test') continue;
+      assert.ok(cmd.startsWith('node unlock.js '), `script ${k} should use unified node unlock.js: ${cmd}`);
+    }
+
+    // 2. Auto-detect binary format via `node unlock.js binary` across PE32+, Mach-O, and ELF64
+    const peBin = path.join(tmp, 'sample.exe');
+    const machoBin = path.join(tmp, 'sample_macho');
+    const elfBin = path.join(tmp, 'sample_elf');
+    fs.writeFileSync(peBin, buildPe64Fixture({ arch: 'x64' }).buf);
+    fs.writeFileSync(machoBin, buildMachOArm64Fixture().buf);
+    fs.writeFileSync(elfBin, buildElf64X64PieFixture().buf);
+
+    for (const [binPath, expectedKind] of [
+      [peBin, 'pe'],
+      [machoBin, 'macho'],
+      [elfBin, 'elf'],
+    ]) {
+      const rAnalyze = spawnSync(
+        process.execPath,
+        [path.join(ROOT, 'unlock.js'), 'binary', '--analyze', binPath, '--json'],
+        { encoding: 'utf8', env: { ...process.env, AG_LANG: 'en_US', AG_NO_OPEN_BROWSER: '1' } }
+      );
+      assert.equal(rAnalyze.status, 0, rAnalyze.stderr);
+      const parsedAnalyze = JSON.parse(rAnalyze.stdout);
+      assert.equal(parsedAnalyze.ok, true);
+      assert.equal(parsedAnalyze.kind, expectedKind);
+      assert.equal(parsedAnalyze.status, 'unpatched');
+
+      const rApply = spawnSync(
+        process.execPath,
+        [path.join(ROOT, 'unlock.js'), 'binary', '--apply', binPath, '--json'],
+        { encoding: 'utf8', env: { ...process.env, AG_LANG: 'en_US', AG_NO_OPEN_BROWSER: '1' } }
+      );
+      assert.equal(rApply.status, 0, rApply.stderr);
+      const parsedApply = JSON.parse(rApply.stdout);
+      assert.equal(parsedApply.ok, true);
+      assert.equal(parsedApply.kind, expectedKind);
+    }
+
+    // 3. Unified schedule auto-dispatch across win32 (schtasks), darwin (launchd), and linux (systemd)
+    const fakeHome = path.join(tmp, 'home');
+    const fakeState = path.join(tmp, 'state');
+    fs.mkdirSync(fakeHome, { recursive: true });
+    fs.mkdirSync(fakeState, { recursive: true });
+
+    const calls = [];
+    const mockSpawn = (cmd, args) => {
+      calls.push([cmd, args]);
+      return { status: 0, stdout: 'OK', stderr: '' };
+    };
+
+    const winSched = unlockManager.installSchedule({
+      platform: 'win32',
+      intervalMinutes: 15,
+      stateDir: fakeState,
+      spawnSync: mockSpawn,
+    });
+    assert.equal(winSched.ok, true);
+    assert.equal(winSched.scheduler, 'schtasks');
+    assert.ok(fs.existsSync(winSched.launcherPath));
+    const winUninst = unlockManager.uninstallSchedule({
+      platform: 'win32',
+      stateDir: fakeState,
+      spawnSync: mockSpawn,
+    });
+    assert.equal(winUninst.ok, true);
+    assert.equal(winUninst.scheduler, 'schtasks');
+
+    const macSched = unlockManager.installSchedule({
+      platform: 'darwin',
+      intervalMinutes: 12,
+      homeDir: fakeHome,
+      stateDir: fakeState,
+      spawnSync: mockSpawn,
+    });
+    assert.equal(macSched.ok, true);
+    assert.equal(macSched.scheduler, 'launchd');
+    assert.ok(fs.existsSync(macSched.plistPath));
+    const plistText = fs.readFileSync(macSched.plistPath, 'utf8');
+    assert.ok(plistText.includes('<integer>720</integer>'));
+    assert.ok(plistText.includes(unlockManager.MACOS_LAUNCH_AGENT_LABEL));
+    const macStatus = unlockManager.statusSchedule({
+      platform: 'darwin',
+      homeDir: fakeHome,
+      spawnSync: mockSpawn,
+    });
+    assert.equal(macStatus.ok, true);
+    assert.equal(macStatus.plistExists, true);
+    const macUninst = unlockManager.uninstallSchedule({
+      platform: 'darwin',
+      homeDir: fakeHome,
+      spawnSync: mockSpawn,
+    });
+    assert.equal(macUninst.ok, true);
+    assert.equal(fs.existsSync(macSched.plistPath), false);
+
+    const linSched = unlockManager.installSchedule({
+      platform: 'linux',
+      intervalMinutes: 8,
+      homeDir: fakeHome,
+      spawnSync: mockSpawn,
+    });
+    assert.equal(linSched.ok, true);
+    assert.equal(linSched.scheduler, 'systemd');
+    assert.ok(fs.existsSync(linSched.servicePath));
+    assert.ok(fs.existsSync(linSched.timerPath));
+    const linUninst = unlockManager.uninstallSchedule({
+      platform: 'linux',
+      homeDir: fakeHome,
+      spawnSync: mockSpawn,
+    });
+    assert.equal(linUninst.ok, true);
+    assert.equal(fs.existsSync(linSched.timerPath), false);
+
+    // 4. Unified `unlock` + `remove-desktop` + official-path guard + English zero-CJK check
+    const officialMock = path.join(tmp, 'official-src');
+    fs.mkdirSync(path.join(officialMock, 'resources', 'bin'), { recursive: true });
+    fs.writeFileSync(path.join(officialMock, 'antigravity'), '#!/bin/sh\n', { mode: 0o755 });
+    fs.writeFileSync(path.join(officialMock, 'resources', 'bin', 'language_server'), buildElf64X64PieFixture().buf, { mode: 0o755 });
+
+    const clonedTarget = path.join(tmp, 'Antigravity-Unlocked-Test');
+    const rUnlock = spawnSync(
+      process.execPath,
+      [path.join(ROOT, 'unlock.js'), 'unlock', '--from', officialMock, '--app', clonedTarget, '--create-shortcut', '--no-cli', '--no-vscode', '--no-hub'],
+      {
+        encoding: 'utf8',
+        env: {
+          ...process.env,
+          HOME: fakeHome,
+          XDG_DATA_HOME: path.join(fakeHome, '.local', 'share'),
+          AG_REGION_UNLOCK_STATE_DIR: fakeState,
+          AG_LANG: 'en_US',
+          AG_NO_OPEN_BROWSER: '1',
+        },
+      }
+    );
+    assert.equal(rUnlock.status, 0, rUnlock.stderr);
+    assert.ok(fs.existsSync(clonedTarget));
+    assert.equal(/[\u4e00-\u9fff]/.test(rUnlock.stdout + rUnlock.stderr), false, rUnlock.stdout + rUnlock.stderr);
+
+    const rRemove = spawnSync(
+      process.execPath,
+      [path.join(ROOT, 'unlock.js'), 'remove-desktop', '--app', clonedTarget],
+      {
+        encoding: 'utf8',
+        env: {
+          ...process.env,
+          HOME: fakeHome,
+          XDG_DATA_HOME: path.join(fakeHome, '.local', 'share'),
+          AG_LANG: 'en_US',
+        },
+      }
+    );
+    assert.equal(rRemove.status, 0, rRemove.stderr);
+    assert.equal(fs.existsSync(clonedTarget), false);
+    assert.equal(/[\u4e00-\u9fff]/.test(rRemove.stdout + rRemove.stderr), false, rRemove.stdout + rRemove.stderr);
+
+    // Safety guard: remove-desktop must refuse official install paths
+    const rGuard = spawnSync(
+      process.execPath,
+      [path.join(ROOT, 'unlock.js'), 'remove-desktop', '--app', '/opt/Antigravity'],
+      { encoding: 'utf8', env: { ...process.env, AG_LANG: 'en_US' } }
+    );
+    assert.equal(rGuard.status, 1);
+
+    // Verify signWindowsPeFiles passes valid PowerShell Cert:\ paths and escaped \| delimiter
+    let capturedPsCmd = '';
+    unlockManager.signWindowsPeFiles(['C:\\App\\language_server.exe'], {
+      spawnSync: (_cmd, args) => {
+        capturedPsCmd = args[args.length - 1];
+        return { status: 0, stdout: '', stderr: '' };
+      },
+    });
+    assert.ok(capturedPsCmd.includes('Cert:\\CurrentUser\\My'), capturedPsCmd);
+    assert.ok(capturedPsCmd.includes('Cert:\\LocalMachine\\My'), capturedPsCmd);
+    assert.ok(capturedPsCmd.includes('-split "\\|"'), capturedPsCmd);
+
+    // Verify binary --analyze resolves a Desktop directory target without EISDIR
+    const dirAnalyze = unlockManager.analyzeBinaryFile(officialMock);
+    assert.equal(dirAnalyze.ok, true);
+    assert.equal(dirAnalyze.kind, 'elf');
+    assert.equal(dirAnalyze.status, 'unpatched');
+
+    // Help output in English has zero CJK characters
+    const rHelpEn = spawnSync(
+      process.execPath,
+      [path.join(ROOT, 'unlock.js'), '--help'],
+      { encoding: 'utf8', env: { ...process.env, AG_LANG: 'en_US' } }
+    );
+    assert.equal(rHelpEn.status, 0);
+    assert.equal(/[\u4e00-\u9fff]/.test(rHelpEn.stdout + rHelpEn.stderr), false, rHelpEn.stdout);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});

@@ -15,15 +15,17 @@
   },
   "scripts": {
     "status": "node unlock.js status",
+    "unlock": "node unlock.js unlock",
     "patch": "node unlock.js patch",
     "restore": "node unlock.js restore",
     "build:desktop": "node unlock.js build-desktop",
-    "unlock:cli": "node scripts/cli-unlock.js --apply",
-    "unlock:vscode": "node scripts/vscode-unlock.js --apply",
-    "unlock:desktop": "bash macos/build-unlocked-app.sh",
-    "unlock:desktop:win": "powershell -ExecutionPolicy Bypass -File windows/build-unlocked-app.ps1",
-    "unlock:desktop:linux": "bash linux/build-unlocked-app.sh",
-    "unlock:win": "powershell -ExecutionPolicy Bypass -File windows/unlock-all.ps1 -Apply -BuildDesktop",
+    "remove:desktop": "node unlock.js remove-desktop",
+    "unlock:desktop": "node unlock.js build-desktop",
+    "unlock:cli": "node unlock.js cli --apply",
+    "unlock:vscode": "node unlock.js vscode --apply",
+    "schedule:install": "node unlock.js install-schedule",
+    "schedule:status": "node unlock.js schedule-status",
+    "schedule:uninstall": "node unlock.js uninstall-schedule",
     "test": "node --test test/region-unlock.test.js"
   },
   "keywords": [

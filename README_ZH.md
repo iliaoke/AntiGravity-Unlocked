@@ -44,9 +44,6 @@
    ```
    确认输出不低于 `v18.18.0` 后，即可直接运行下方**全平台通用命令**（终端日志会根据系统语言环境自动切换中文或英文输出，也可通过 `AG_LANG=zh` / `AG_LANG=en` 手动指定）。
 
-<p align="center">
-  <img src="assets/terminal-preview-zh.svg" alt="antigravity-unlock 终端运行预览" width="100%">
-</p>
 
 ## 全平台统一使用指南（Windows 11 / macOS / Linux & WSL2）
 

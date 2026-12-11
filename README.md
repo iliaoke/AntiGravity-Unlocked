@@ -42,9 +42,7 @@ Before running the unified commands below, complete these setup steps:
    ```
    Confirm `v18.18.0` or newer, then run the **unified cross-platform commands** below (terminal logs automatically switch between English and Chinese based on your system locale, or override via `AG_LANG=en` / `AG_LANG=zh`).
 
-<p align="center">
-  <img src="assets/terminal-preview-en.svg" alt="antigravity-unlock CLI terminal preview" width="100%">
-</p>
+
 
 ## Unified Cross-Platform Usage Guide (Windows 11 / macOS / Linux & WSL2)
 

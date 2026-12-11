@@ -2877,6 +2877,17 @@ test('unified cross-platform CLI: unlock, binary auto-detect, remove-desktop, re
     );
     assert.equal(rHelpEn.status, 0);
     assert.equal(/[\u4e00-\u9fff]/.test(rHelpEn.stdout + rHelpEn.stderr), false, rHelpEn.stdout);
+
+    // Idempotent second run of restore --include-desktop when no backups & desktop copy already absent
+    const rRestore2 = spawnSync(
+      process.execPath,
+      [path.join(ROOT, 'unlock.js'), 'restore', '--include-desktop', '--app', path.join(tmp, 'nonexistent-desktop-copy'), '--json'],
+      { encoding: 'utf8', env: { ...process.env, AG_LANG: 'en_US', AG_REGION_UNLOCK_STATE_DIR: path.join(tmp, 'empty-state') } }
+    );
+    assert.equal(rRestore2.status, 0, rRestore2.stdout + rRestore2.stderr);
+    const parsedRestore2 = JSON.parse(rRestore2.stdout);
+    assert.equal(parsedRestore2.ok, true);
+    assert.equal(parsedRestore2.desktopCleanup.existed, false);
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }

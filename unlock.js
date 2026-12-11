@@ -465,7 +465,7 @@ function runRestoreCli(argv) {
   }
   const quiet = opts.quiet || opts.json;
   const combinedOk =
-    (res.results.length > 0 ? res.ok : Boolean(desktopCleanup && desktopCleanup.ok && desktopCleanup.existed)) &&
+    (res.results.length > 0 ? res.ok : Boolean(desktopCleanup && desktopCleanup.ok)) &&
     (!desktopCleanup || desktopCleanup.ok);
 
   if (opts.json) {
@@ -476,12 +476,9 @@ function runRestoreCli(argv) {
     return combinedOk ? 0 : 1;
   }
 
-  if (res.results.length === 0 && !(desktopCleanup && desktopCleanup.ok && desktopCleanup.existed)) {
+  if (res.results.length === 0 && !desktopCleanup) {
     if (!quiet) {
       console.log(res.error || tr('没有可还原的备份记录。', 'No backup records available to restore.'));
-    }
-    if (desktopCleanup && !desktopCleanup.ok) {
-      console.error(desktopCleanup.error);
     }
     return 1;
   }
@@ -507,6 +504,7 @@ function runRestoreCli(argv) {
   if (desktopCleanup) {
     if (!desktopCleanup.ok) {
       console.error(`[failed]   ${desktopCleanup.error}`);
+      printDiagnosticBlock(desktopCleanup, { command: 'restore --include-desktop', client: 'desktop', targetPath: opts.appDir, json: opts.json, quiet: opts.quiet });
     } else if (!quiet) {
       if (desktopCleanup.removedApp) {
         console.log(tr(`[removed]  ${desktopCleanup.removedApp}`, `[removed]  ${desktopCleanup.removedApp}`));
@@ -1411,6 +1409,7 @@ function runRemoveDesktopCli(argv) {
       console.log(JSON.stringify({ ok: false, error: err.message || String(err) }, null, 2));
     } else {
       console.error(err.message || String(err));
+      printDiagnosticBlock(err, { command: 'remove-desktop', client: 'desktop', targetPath: appDir, json: jsonOut });
     }
     return 1;
   }

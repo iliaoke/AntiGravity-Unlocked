@@ -56,7 +56,7 @@
 - **Node.js / JSON / Markdown（`*.js`、`*.json`、`*.md`）**：
   - 遵循 `.gitattributes` 统一使用 **`LF`（`\n`）** 换行符。
 - **终端双语自适应（`zh` / `en`）**：
-  - 所有面向用户的终端输出与报错信息必须通过 `lib/locale.js` 的 `tr(zh, en)`（或脚本中的 `Select-Msg` / `msg_ln`）提供中英双语。
+  - 所有面向用户的终端输出与报错信息必须通过 `lib/locale.js` 的 `tr(zh, en)` 提供中英双语。
   - 在英文环境（如 `LC_ALL=en_US.UTF-8` 或 `AG_LANG=en`）下，标准输出与标准错误**不得包含任何中日韩汉字字符**（测试套件会对英文输出执行 `/[\u4e00-\u9fff]/` 零命中校验）。
 - **双语文档同步**：
   - 新增或调整命令、参数与流程说明时，需同步更新 `README_ZH.md` 与 `README.md`。

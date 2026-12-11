@@ -32,6 +32,7 @@ const sshAsarUnlock = require('./lib/ssh-asar-unlock');
 const { getUnlockStateDir } = require('./lib/guards');
 const { isChineseLocale, tr } = require('./lib/locale');
 const { notifyPatchSuccess } = require('./lib/post-patch');
+const { printDiagnosticBlock } = require('./lib/diagnostics');
 const unlockManager = require('./lib/unlock-manager');
 
 const { DEFAULT_CLONED_MAC_APP, discoverLinuxHubServers } = unlockManager;
@@ -181,6 +182,7 @@ function runStatus(argv) {
         console.log(line);
         if (entry.error && status !== 'unpatched' && status !== 'patched') {
           console.log(tr(`  原因: ${entry.error}`, `  reason: ${entry.error}`));
+          printDiagnosticBlock(entry, { command: 'status', client: entry.kind, json: opts.json, quiet: opts.quiet });
         }
       }
     }
@@ -313,6 +315,22 @@ function runStatus(argv) {
     } else if (process.platform === 'linux') {
       console.log('[Hub Server]    not_found (~/.antigravity-{hub-server,server}/bin/*/language_server)');
     }
+    const isCompatFailure = (item) =>
+      item && item.status && item.status !== 'patched' && item.status !== 'unpatched' && item.status !== 'not_found';
+    if (report.cli && report.cli.found && isCompatFailure(report.cli)) {
+      printDiagnosticBlock(report.cli, { command: 'status', client: 'agy-cli', json: opts.json, quiet: opts.quiet });
+    }
+    if (report.vscode && report.vscode.found && isCompatFailure(report.vscode)) {
+      printDiagnosticBlock(report.vscode, { command: 'status', client: 'vscode-agy', json: opts.json, quiet: opts.quiet });
+    }
+    if (report.desktopClonedApp && isCompatFailure(report.desktopClonedApp)) {
+      printDiagnosticBlock(report.desktopClonedApp, { command: 'status', client: 'desktop', json: opts.json, quiet: opts.quiet });
+    }
+    for (const hub of report.linuxHubServers) {
+      if (isCompatFailure(hub)) {
+        printDiagnosticBlock(hub, { command: 'status', client: 'hub-server', json: opts.json, quiet: opts.quiet });
+      }
+    }
   }
   return strictExitCode;
 }
@@ -362,6 +380,7 @@ function runPatchCli(argv) {
   for (const r of res.results) {
     if (!r.ok) {
       console.error(`[failed]  ${r.path}  ${r.error || r.status}`);
+      printDiagnosticBlock(r, { command: opts.dryRun ? 'patch --dry-run' : 'patch', client: r.kind, json: opts.json, quiet: opts.quiet });
     } else if (r.status === 'would_patch') {
       if (!quiet) {
         console.log(
@@ -445,6 +464,7 @@ function runRestoreCli(argv) {
   for (const r of res.results) {
     if (!r.ok) {
       console.error(`[failed]   ${r.path}  ${r.error}`);
+      printDiagnosticBlock(r, { command: 'restore', client: r.kind, json: opts.json, quiet: opts.quiet });
     } else if (!quiet) {
       if (r.alreadyRestored) {
         console.log(
@@ -571,6 +591,7 @@ function runBuildDesktopCli(argv) {
       console.log(JSON.stringify({ ok: false, error: err.message || String(err) }, null, 2));
     } else {
       console.error(err.message || String(err));
+      printDiagnosticBlock(err, { command: 'build-desktop', client: 'desktop', targetPath: opts.srcDir || opts.appDir, json: opts.json });
     }
     return 1;
   }
@@ -646,6 +667,7 @@ function runLocateCli(argv) {
   }
   if (!info.ok) {
     console.error(info.error);
+    printDiagnosticBlock(info, { command: 'locate', targetPath: resolvedTarget, json: jsonOut });
     return 1;
   }
 
@@ -667,6 +689,9 @@ function runLocateCli(argv) {
     console.log(
       `[i] regionBranch -> status=${info.region.status} branchOffset=0x${info.region.branchOffset.toString(16)}`
     );
+  } else if (info.region && !info.region.ok) {
+    console.log(`[i] regionBranch -> status=${info.region.status || 'error'} code=${info.region.code || 'UNKNOWN'}`);
+    printDiagnosticBlock(info, { command: 'locate', targetPath: resolvedTarget, json: jsonOut });
   }
   return 0;
 }
@@ -707,6 +732,7 @@ function runPeCli(argv) {
       console.log(JSON.stringify(res, null, 2));
     } else if (!res.ok) {
       console.error(res.error || res.region?.error || tr('Windows PE 地区解锁失败', 'Windows PE region unlock failed'));
+      printDiagnosticBlock(res, { command: `pe --${mode}`, client: 'pe', targetPath: target, json: jsonOut });
     } else if (mode === 'analyze') {
       console.log(
         `[${res.status}] ${res.targetPath} (PE ${res.arch}, branchOffset=0x${res.branchOffset.toString(16)})`
@@ -767,6 +793,7 @@ function runElfCli(argv) {
       console.log(JSON.stringify(res, null, 2));
     } else if (!res.ok) {
       console.error(res.error || res.region?.error || tr('ELF 地区解锁失败', 'ELF region unlock failed'));
+      printDiagnosticBlock(res, { command: `elf --${mode}`, client: 'elf', targetPath: target, json: jsonOut });
     } else if (mode === 'analyze') {
       console.log(
         `[${res.status}] ${res.targetPath} (ELF64 ${res.arch}, branchOffset=0x${res.branchOffset.toString(16)})`
@@ -827,6 +854,7 @@ function runMachoCli(argv) {
       console.log(JSON.stringify(res, null, 2));
     } else if (!res.ok) {
       console.error(res.error || tr('Mach-O 地区解锁失败', 'Mach-O region unlock failed'));
+      printDiagnosticBlock(res, { command: `macho --${mode}`, client: 'macho', targetPath: target, json: jsonOut });
     } else if (mode === 'analyze') {
       console.log(
         `[${res.status}] ${res.targetPath} (Mach-O ${res.arch}, branchOffset=0x${res.branchOffset.toString(16)})`
@@ -904,10 +932,12 @@ function runSshAsarCli(argv) {
       console.log(res.headerSha256);
     } else {
       console.error(res.error);
+      printDiagnosticBlock(res, { command: 'ssh-asar', client: 'remote-ssh', targetPath: srcAsar, json: jsonOut });
     }
     return res.ok ? 0 : 1;
   } catch (err) {
     console.error(err.message || String(err));
+    printDiagnosticBlock(err, { command: 'ssh-asar', client: 'remote-ssh', targetPath: srcAsar, json: jsonOut });
     return 1;
   }
 }

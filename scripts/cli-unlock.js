@@ -8,6 +8,7 @@ const {
 } = require('../lib/cli-unlock');
 const { tr } = require('../lib/locale');
 const { notifyPatchSuccess } = require('../lib/post-patch');
+const { printDiagnosticBlock } = require('../lib/diagnostics');
 
 function getUsage() {
   return tr(
@@ -85,6 +86,7 @@ function runCli(argv = process.argv.slice(2)) {
           );
         }
       }
+      printDiagnosticBlock(res, { command: 'cli --apply', client: 'agy-cli', binaryPath: opts.binaryPath, json: opts.json });
       return 1;
     }
     console.log(res.message);
@@ -128,6 +130,9 @@ function runCli(argv = process.argv.slice(2)) {
       `[${res.status}] ${res.realPath} (${targetMeta}; regionUnlock=${res.regionUnlock?.status || 'missing'})`
     );
     if (res.reason) console.log(`  ${res.reason}`);
+    if (res.status !== 'patched' && res.status !== 'unpatched') {
+      printDiagnosticBlock(res, { command: 'cli --analyze', client: 'agy-cli', binaryPath: opts.binaryPath, json: opts.json });
+    }
   }
   return res.ok ? 0 : 1;
 }

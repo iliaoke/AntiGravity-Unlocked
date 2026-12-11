@@ -7,6 +7,7 @@ const {
 } = require('../lib/vscode-unlock');
 const { tr } = require('../lib/locale');
 const { notifyPatchSuccess } = require('../lib/post-patch');
+const { printDiagnosticBlock } = require('../lib/diagnostics');
 
 function getUsage() {
   return tr(
@@ -48,6 +49,7 @@ function printResult(result, options) {
         ? tr('解锁失败', 'Unlock failed')
         : tr('检查失败', 'Check failed');
     console.error(`${prefix}: ${result.error || result.reason || tr('未知错误', 'Unknown error')}`);
+    printDiagnosticBlock(result, { command: `vscode --${options.action}`, client: 'vscode-agy', json: options.json });
     return;
   }
 
@@ -87,6 +89,9 @@ function printResult(result, options) {
       : null);
   if (detail) {
     console.log(detail);
+  }
+  if (result.status !== 'patched' && result.status !== 'unpatched') {
+    printDiagnosticBlock(result, { command: `vscode --${options.action}`, client: 'vscode-agy', json: options.json });
   }
 }
 
@@ -131,6 +136,7 @@ function main(argv = process.argv.slice(2)) {
       : 1;
   } catch (error) {
     console.error(error.message || String(error));
+    printDiagnosticBlock(error, { command: `vscode --${options.action}`, client: 'vscode-agy', binaryPath: options.binaryPath, json: options.json });
     return 1;
   }
 }

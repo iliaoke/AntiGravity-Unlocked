@@ -6,6 +6,7 @@ const peUnlock = require('../lib/pe-unlock');
 const desktopUnlock = require('../lib/desktop-unlock');
 const { tr } = require('../lib/locale');
 const { notifyPatchSuccess } = require('../lib/post-patch');
+const { printDiagnosticBlock } = require('../lib/diagnostics');
 
 function getUsage() {
   return tr(
@@ -96,6 +97,7 @@ function runCli(argv = process.argv.slice(2)) {
       }
     } else {
       console.error(res.error || tr('地区解锁分析失败', 'Region unlock analysis failed'));
+      printDiagnosticBlock(res, { command: `desktop --${mode}`, client: 'desktop', targetPath: target, json: jsonOut });
     }
     return res.ok ? 0 : 1;
   } catch (err) {
@@ -103,6 +105,7 @@ function runCli(argv = process.argv.slice(2)) {
       console.log(JSON.stringify({ ok: false, error: err.message }, null, 2));
     } else {
       console.error(err.message);
+      printDiagnosticBlock(err, { command: `desktop --${mode}`, client: 'desktop', targetPath: target, json: jsonOut });
     }
     return 1;
   }

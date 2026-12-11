@@ -21,6 +21,7 @@ const asarMinimal = require('../lib/asar-minimal');
 const sshAsarUnlock = require('../lib/ssh-asar-unlock');
 const postPatch = require('../lib/post-patch');
 const unlockManager = require('../lib/unlock-manager');
+const diagnostics = require('../lib/diagnostics');
 
 function encodeArm64BCond(cond, fromOff, toOff) {
   const imm19 = (toOff - fromOff) / 4;
@@ -2650,6 +2651,121 @@ test('issue #1: agy >= 1.5.28 continue-capture free-tier loop layout (je/b.eq + 
     assert.equal(postArm.ok, true);
     assert.equal(postArm.status, 'patched');
     assert.equal(postArm.branchOffset, armP + 4);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('cross-platform compatibility diagnostics: structured terminal logs across OS/clients, zero CJK in English, --json/--quiet safety, and Remote SSH log payload', () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ag-diagnostics-'));
+  try {
+    // 1. Unit tests for runtime hints & bilingual diagnostic block
+    const hints = diagnostics.detectRuntimeHints({
+      platform: 'linux',
+      env: { WSL_DISTRO_NAME: 'Ubuntu', SSH_CONNECTION: '1.2.3.4 22', VSCODE_IPC_HOOK_CLI: '/tmp/vs.sock' },
+    });
+    assert.deepEqual(hints, ['WSL2', 'SSH', 'VSCode-Terminal']);
+
+    const prevLang = process.env.AG_LANG;
+    try {
+      process.env.AG_LANG = 'en_US';
+      const enBlock = diagnostics.formatDiagnosticBlock(
+        {
+          ok: false,
+          code: 'PATTERN_NOT_FOUND',
+          status: 'pattern_missing',
+          format: 'ELF64',
+          arch: 'x86-64',
+          targetPath: '/tmp/fake-agy',
+          sha256: 'a'.repeat(64),
+          goTextSource: 'rela_firstmoduledata',
+          fnName: 'pkg/authclient.checkFreeTierEligibility',
+          fnStart: 0x1000,
+          fnEnd: 0x1720,
+          hasFreeTieConst: true,
+          allowedTiersCount: 1,
+          candidatesCount: 1,
+          candidateSummary: [{ relOff: '+0x38', state: 'unpatched', hasMatchBody: false, isAllowedExit: true }],
+          error: 'x86-64 free-tier region restriction branch not found',
+        },
+        { command: 'vscode --apply', client: 'vscode-agy' }
+      );
+      assert.equal(/[\u4e00-\u9fff]/.test(enBlock), false, `English diagnostic block must not contain CJK: ${enBlock}`);
+      assert.ok(enBlock.includes('code=PATTERN_NOT_FOUND'));
+      assert.ok(enBlock.includes('goText=rela_firstmoduledata'));
+      assert.ok(enBlock.includes('hasFreeTieConst=true'));
+      assert.ok(enBlock.includes('allowedTiers=1'));
+      assert.ok(enBlock.includes('+0x38(unpatched,allowed)'));
+
+      process.env.AG_LANG = 'zh_CN';
+      const zhBlock = diagnostics.formatDiagnosticBlock(
+        { ok: false, code: 'ALLOWED_TIERS_MODIFIED', status: 'corrupted_allowed_tiers', error: 'allowedTiers modified' },
+        { command: 'cli --apply', client: 'agy-cli' }
+      );
+      assert.ok(zhBlock.includes('兼容性诊断信息'));
+      assert.ok(zhBlock.includes('code=ALLOWED_TIERS_MODIFIED'));
+    } finally {
+      if (prevLang === undefined) delete process.env.AG_LANG;
+      else process.env.AG_LANG = prevLang;
+    }
+
+    // 2. printDiagnosticBlock strictly suppresses output under --json and --quiet
+    const captured = [];
+    assert.equal(diagnostics.printDiagnosticBlock({ ok: false, error: 'x' }, { json: true }, (s) => captured.push(s)), false);
+    assert.equal(diagnostics.printDiagnosticBlock({ ok: false, error: 'x' }, { quiet: true }, (s) => captured.push(s)), false);
+    assert.equal(captured.length, 0);
+
+    // 3. End-to-end CLI failure on an incompatible ELF64 binary (ineligibleTiers cleared -> PATTERN_NOT_FOUND)
+    const fxBroken = buildElf64X64PieFixture();
+    const chkStart = 0x1080 + 0x300;
+    fxBroken.buf.fill(0, chkStart + 0xa0, chkStart + 0x1c0);
+    const brokenPath = path.join(tmp, 'agy-incompatible');
+    fs.writeFileSync(brokenPath, fxBroken.buf, { mode: 0o755 });
+
+    // 3a. English terminal output includes full diagnostic block with zero CJK
+    const rEn = spawnSync(
+      process.execPath,
+      [path.join(ROOT, 'unlock.js'), 'elf', '--analyze', brokenPath],
+      { encoding: 'utf8', env: { ...process.env, AG_LANG: 'en_US' } }
+    );
+    assert.equal(rEn.status, 1);
+    assert.equal(/[\u4e00-\u9fff]/.test(rEn.stdout + rEn.stderr), false, rEn.stderr);
+    assert.ok(rEn.stderr.includes('Compatibility Diagnostics'), rEn.stderr);
+    assert.ok(rEn.stderr.includes('code=PATTERN_NOT_FOUND'), rEn.stderr);
+    assert.ok(rEn.stderr.includes('pkg/authclient.checkFreeTierEligibility'), rEn.stderr);
+    assert.ok(rEn.stderr.includes('allowedTiers=1'), rEn.stderr);
+
+    // 3b. --json mode stays valid JSON with enriched diagnostic fields and zero stderr diagnostic block
+    const rJson = spawnSync(
+      process.execPath,
+      [path.join(ROOT, 'unlock.js'), 'elf', '--analyze', brokenPath, '--json'],
+      { encoding: 'utf8', env: { ...process.env, AG_LANG: 'en_US' } }
+    );
+    assert.equal(rJson.status, 1);
+    const parsed = JSON.parse(rJson.stdout);
+    assert.equal(parsed.ok, false);
+    assert.equal(parsed.code, 'PATTERN_NOT_FOUND');
+    assert.equal(parsed.allowedTiersCount, 1);
+    assert.equal(parsed.candidatesCount, 1);
+    assert.equal(Array.isArray(parsed.candidateSummary), true);
+    assert.equal(rJson.stderr.includes('Compatibility Diagnostics'), false);
+
+    // 3c. `unlock.js patch --binary <broken> --quiet` suppresses diagnostic block
+    const rQuiet = spawnSync(
+      process.execPath,
+      [path.join(ROOT, 'unlock.js'), 'patch', '--binary', brokenPath, '--quiet'],
+      { encoding: 'utf8', env: { ...process.env, AG_LANG: 'en_US', AG_REGION_UNLOCK_STATE_DIR: path.join(tmp, 'st') } }
+    );
+    assert.equal(rQuiet.status, 1);
+    assert.equal(rQuiet.stderr.includes('Compatibility Diagnostics'), false);
+
+    // 3d. Remote SSH embedded patcher logs structured diagnostic JSON to stderr on failure
+    const remoteScript = path.join(tmp, 'remote-diag.js');
+    fs.writeFileSync(remoteScript, elfUnlock.getRemoteNodePatcherSource(), 'utf8');
+    const rRemote = spawnSync(process.execPath, [remoteScript, '--analyze', brokenPath], { encoding: 'utf8' });
+    assert.notEqual(rRemote.status, 0);
+    assert.ok(rRemote.stderr.includes('[region-unlock] diagnostic:'), rRemote.stderr);
+    assert.ok(rRemote.stderr.includes('"code":"PATTERN_NOT_FOUND"'), rRemote.stderr);
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }

@@ -2532,3 +2532,125 @@ test('post-patch notification opens project GitHub URL in default browser and ou
     fs.rmSync(tmp, { recursive: true, force: true });
   }
 });
+
+test('issue #1: agy >= 1.5.28 continue-capture free-tier loop layout (je/b.eq + mismatch trampoline + NOP padding) on x86-64 and ARM64', () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ag-issue1-1528-'));
+  try {
+    // 1. x86-64 ELF64 PIE fixture modeled after agy 1.5.28 checkFreeTierEligibility
+    const fxX64 = buildElf64X64PieFixture();
+    const chkStart = 0x1080 + 0x300;
+    // Clear the classic ineligibleTiers region [chkStart + 0xa0, chkStart + 0x1c0)
+    fxX64.buf.fill(0, chkStart + 0xa0, chkStart + 0x1c0);
+
+    const inelTop = chkStart + 0xa0;
+    const inelCmp = chkStart + 0x120;
+    const inelBranchOff = inelCmp + 4;
+    const trampOff = inelCmp + 38; // 0x26 bytes after inelCmp
+    const inelExit = trampOff + 8; // 3-byte mov + 5-byte jmp
+
+    // loopTop: inc rcx; cmp rdi, rcx; jle inelExit
+    Buffer.from('48ffc14839cf', 'hex').copy(fxX64.buf, inelTop);
+    fxX64.buf[inelTop + 6] = 0x0f;
+    fxX64.buf[inelTop + 7] = 0x8e;
+    fxX64.buf.writeInt32LE(inelExit - (inelTop + 12), inelTop + 8);
+
+    // cmp r9, 9; jne trampOff; movabs r9, "free-tie"; cmp [r8], r9; jne trampOff;
+    // cmp byte ptr [r8+8], 'r'; 6-byte nop (66 0f 1f 44 00 00); je inelTop
+    Buffer.from('4983f909', 'hex').copy(fxX64.buf, inelCmp);
+    fxX64.buf[inelBranchOff] = 0x75;
+    fxX64.buf.writeInt8(trampOff - (inelBranchOff + 2), inelBranchOff + 1);
+    Buffer.from('49b9667265652d746965', 'hex').copy(fxX64.buf, inelCmp + 6);
+    Buffer.from('4d3908', 'hex').copy(fxX64.buf, inelCmp + 16);
+    fxX64.buf[inelCmp + 19] = 0x75;
+    fxX64.buf.writeInt8(trampOff - (inelCmp + 21), inelCmp + 20);
+    Buffer.from('4180780872', 'hex').copy(fxX64.buf, inelCmp + 21);
+    Buffer.from('660f1f440000', 'hex').copy(fxX64.buf, inelCmp + 26); // 6-byte alignment NOP
+    fxX64.buf[inelCmp + 32] = 0x0f;
+    fxX64.buf[inelCmp + 33] = 0x84; // je inelTop
+    fxX64.buf.writeInt32LE(inelTop - (inelCmp + 38), inelCmp + 34);
+
+    // Mismatch trampoline: mov rax, rsi; jmp inelTop
+    Buffer.from('4889f0', 'hex').copy(fxX64.buf, trampOff);
+    fxX64.buf[trampOff + 3] = 0xe9;
+    fxX64.buf.writeInt32LE(inelTop - (trampOff + 8), trampOff + 4);
+
+    const preX64 = elfUnlock.analyzeElfRegionUnlock(fxX64.buf);
+    assert.equal(preX64.ok, true, preX64.error);
+    assert.equal(preX64.arch, 'x86-64');
+    assert.equal(preX64.status, 'unpatched');
+    assert.equal(preX64.branchOffset, inelBranchOff);
+    assert.equal(preX64.targetOffset, trampOff);
+    assert.equal(preX64.allowedTiersCount, 1);
+
+    const patchedX64 = elfUnlock.patchElfBuffer(fxX64.buf);
+    assert.equal(patchedX64.ok, true, patchedX64.region && patchedX64.region.error);
+    assert.equal(patchedX64.modified, true);
+    assert.equal(patchedX64.buffer[inelBranchOff], 0xeb);
+    assert.equal(patchedX64.buffer[fxX64.alwCmp + 4], 0x75, 'allowedTiers branch must remain untouched');
+    const postX64 = elfUnlock.analyzeElfRegionUnlock(patchedX64.buffer);
+    assert.equal(postX64.ok, true);
+    assert.equal(postX64.status, 'patched');
+    assert.equal(postX64.branchOffset, inelBranchOff);
+
+    // Fail-closed: tampering with allowedTiers must trigger ALLOWED_TIERS_MODIFIED
+    const corruptedX64 = Buffer.from(fxX64.buf);
+    corruptedX64[fxX64.alwCmp + 4] = 0xeb;
+    const corruptedRes = elfUnlock.analyzeElfRegionUnlock(corruptedX64);
+    assert.equal(corruptedRes.ok, false);
+    assert.equal(corruptedRes.code, 'ALLOWED_TIERS_MODIFIED');
+
+    // Embedded Remote SSH patcher must also patch the x86-64 1.5.28 fixture cleanly
+    const remoteScript = path.join(tmp, 'remote-patcher.js');
+    const remoteBin = path.join(tmp, 'agy-1528-x64');
+    fs.writeFileSync(remoteScript, elfUnlock.getRemoteNodePatcherSource(), 'utf8');
+    fs.writeFileSync(remoteBin, fxX64.buf, { mode: 0o755 });
+    const rRemote = spawnSync(process.execPath, [remoteScript, remoteBin], { encoding: 'utf8' });
+    assert.equal(rRemote.status, 0, rRemote.stderr);
+    assert.equal(JSON.parse(rRemote.stdout).ok, true);
+    assert.equal(elfUnlock.analyzeElfRegionUnlock(remoteBin).status, 'patched');
+
+    // 2. ARM64 ELF64 PIE fixture modeled after agy 1.5.28 checkFreeTierEligibility
+    const fxArm = buildElf64Arm64PieFixture();
+    const armFnStart = 0x1080 + 0x300;
+    fxArm.buf.fill(0, armFnStart + 0xc0, armFnStart + 0x160);
+
+    const armTop = armFnStart + 0xc0;
+    const armP = armFnStart + 0x100;
+    const armTramp = armP + 0x20;
+    const armExit = armTramp + 8;
+
+    // loopTop: b.ge armExit
+    fxArm.buf.writeUInt32LE(encodeArm64BCond(0x0a, armTop + 0x08, armExit), armTop + 0x08);
+    // cmp x4, #9; b.ne armTramp; movz "fr"; cmp x4, x5; b.ne armTramp; ldrb; cmp w3, #'r'; b.eq armTop
+    fxArm.buf.writeUInt32LE(0xf100249f, armP);
+    fxArm.buf.writeUInt32LE(encodeArm64BCond(0x01, armP + 4, armTramp), armP + 4);
+    fxArm.buf.writeUInt32LE(0xd28e4cc5, armP + 8);
+    fxArm.buf.writeUInt32LE(0xeb05009f, armP + 12);
+    fxArm.buf.writeUInt32LE(encodeArm64BCond(0x01, armP + 16, armTramp), armP + 16);
+    fxArm.buf.writeUInt32LE(0x39402063, armP + 20);
+    fxArm.buf.writeUInt32LE(0x7101c87f, armP + 24);
+    fxArm.buf.writeUInt32LE(encodeArm64BCond(0x00, armP + 28, armTop), armP + 28);
+    // Mismatch trampoline: mov x11, x2; b armTop
+    fxArm.buf.writeUInt32LE(0xaa0203eb, armTramp);
+    const armBackOff26 = (armTop - (armTramp + 4)) / 4;
+    fxArm.buf.writeUInt32LE((0x14000000 | (armBackOff26 & 0x03ffffff)) >>> 0, armTramp + 4);
+
+    const preArm = elfUnlock.analyzeElfRegionUnlock(fxArm.buf);
+    assert.equal(preArm.ok, true, preArm.error);
+    assert.equal(preArm.arch, 'arm64');
+    assert.equal(preArm.status, 'unpatched');
+    assert.equal(preArm.branchOffset, armP + 4);
+    assert.equal(preArm.targetOffset, armTramp);
+    assert.equal(preArm.allowedTiersCount, 1);
+
+    const patchedArm = elfUnlock.patchElfBuffer(fxArm.buf);
+    assert.equal(patchedArm.ok, true, patchedArm.region && patchedArm.region.error);
+    assert.equal(patchedArm.modified, true);
+    const postArm = elfUnlock.analyzeElfRegionUnlock(patchedArm.buffer);
+    assert.equal(postArm.ok, true);
+    assert.equal(postArm.status, 'patched');
+    assert.equal(postArm.branchOffset, armP + 4);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});

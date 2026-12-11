@@ -1071,7 +1071,10 @@ test('regression audit: CLI flag validation, PE32 rejection, read-only overwrite
     });
     assert.equal(winTaskInstall.ok, true);
     assert.equal(fs.existsSync(winTaskInstall.launcherPath), true);
-    assert.ok(fs.readFileSync(winTaskInstall.launcherPath, 'utf8').includes('patch --quiet'));
+    const vbsRaw = fs.readFileSync(winTaskInstall.launcherPath);
+    assert.equal(vbsRaw[0], 0xff);
+    assert.equal(vbsRaw[1], 0xfe);
+    assert.ok(vbsRaw.subarray(2).toString('utf16le').includes('patch --quiet'));
     assert.ok(mockSchtasksCalls[0].includes('12'));
 
     const winTaskUninstall = unlockManager.uninstallWindowsTask({

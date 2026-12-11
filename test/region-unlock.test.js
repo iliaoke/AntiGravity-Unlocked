@@ -2766,6 +2766,28 @@ test('cross-platform compatibility diagnostics: structured terminal logs across 
     assert.notEqual(rRemote.status, 0);
     assert.ok(rRemote.stderr.includes('[region-unlock] diagnostic:'), rRemote.stderr);
     assert.ok(rRemote.stderr.includes('"code":"PATTERN_NOT_FOUND"'), rRemote.stderr);
+
+    // 3e. Exception catch path under --json emits valid JSON on stdout and no diagnostic block on stderr
+    const rThrowJson = spawnSync(
+      process.execPath,
+      [path.join(ROOT, 'unlock.js'), 'elf', '--apply', '/opt/antigravity/language_server', '--json'],
+      { encoding: 'utf8', env: { ...process.env, AG_LANG: 'en_US' } }
+    );
+    assert.equal(rThrowJson.status, 1);
+    const parsedThrow = JSON.parse(rThrowJson.stdout);
+    assert.equal(parsedThrow.ok, false);
+    assert.equal(typeof parsedThrow.error, 'string');
+    assert.equal(rThrowJson.stderr.includes('Compatibility Diagnostics'), false);
+
+    // 3f. Exception catch path without --json prints diagnostic block on stderr
+    const rThrowText = spawnSync(
+      process.execPath,
+      [path.join(ROOT, 'unlock.js'), 'elf', '--apply', '/opt/antigravity/language_server'],
+      { encoding: 'utf8', env: { ...process.env, AG_LANG: 'en_US' } }
+    );
+    assert.equal(rThrowText.status, 1);
+    assert.ok(rThrowText.stderr.includes('Compatibility Diagnostics'), rThrowText.stderr);
+    assert.equal(/[\u4e00-\u9fff]/.test(rThrowText.stdout + rThrowText.stderr), false, rThrowText.stderr);
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }

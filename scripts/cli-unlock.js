@@ -59,10 +59,26 @@ function runCli(argv = process.argv.slice(2)) {
     return 0;
   }
 
-  const res =
-    opts.action === 'apply'
-      ? applyAgyCliUnlock(opts)
-      : analyzeAgyCli(opts.binaryPath || null, opts);
+  let res;
+  try {
+    res =
+      opts.action === 'apply'
+        ? applyAgyCliUnlock(opts)
+        : analyzeAgyCli(opts.binaryPath || null, opts);
+  } catch (err) {
+    if (opts.json) {
+      console.log(JSON.stringify({ ok: false, error: err.message || String(err) }, null, 2));
+    } else {
+      console.error(err.message || String(err));
+      printDiagnosticBlock(err, {
+        command: `cli --${opts.action}`,
+        client: 'agy-cli',
+        binaryPath: opts.binaryPath,
+        json: opts.json,
+      });
+    }
+    return 1;
+  }
 
   if (opts.json) {
     console.log(JSON.stringify(res, null, 2));

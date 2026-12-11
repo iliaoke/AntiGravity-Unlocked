@@ -135,8 +135,12 @@ function main(argv = process.argv.slice(2)) {
       ? 0
       : 1;
   } catch (error) {
-    console.error(error.message || String(error));
-    printDiagnosticBlock(error, { command: `vscode --${options.action}`, client: 'vscode-agy', binaryPath: options.binaryPath, json: options.json });
+    if (options.json) {
+      console.log(JSON.stringify({ ok: false, error: error.message || String(error) }, null, 2));
+    } else {
+      console.error(error.message || String(error));
+      printDiagnosticBlock(error, { command: `vscode --${options.action}`, client: 'vscode-agy', binaryPath: options.binaryPath, json: options.json });
+    }
     return 1;
   }
 }

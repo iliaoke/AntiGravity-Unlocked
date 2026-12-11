@@ -752,7 +752,12 @@ function runPeCli(argv) {
     }
     return res.ok ? 0 : 1;
   } catch (err) {
-    console.error(err.message || String(err));
+    if (jsonOut) {
+      console.log(JSON.stringify({ ok: false, error: err.message || String(err) }, null, 2));
+    } else {
+      console.error(err.message || String(err));
+      printDiagnosticBlock(err, { command: `pe --${mode}`, client: 'pe', targetPath: target, json: jsonOut });
+    }
     return 1;
   }
 }
@@ -813,7 +818,12 @@ function runElfCli(argv) {
     }
     return res.ok ? 0 : 1;
   } catch (err) {
-    console.error(err.message || String(err));
+    if (jsonOut) {
+      console.log(JSON.stringify({ ok: false, error: err.message || String(err) }, null, 2));
+    } else {
+      console.error(err.message || String(err));
+      printDiagnosticBlock(err, { command: `elf --${mode}`, client: 'elf', targetPath: target, json: jsonOut });
+    }
     return 1;
   }
 }
@@ -874,7 +884,12 @@ function runMachoCli(argv) {
     }
     return res.ok ? 0 : 1;
   } catch (err) {
-    console.error(err.message || String(err));
+    if (jsonOut) {
+      console.log(JSON.stringify({ ok: false, error: err.message || String(err) }, null, 2));
+    } else {
+      console.error(err.message || String(err));
+      printDiagnosticBlock(err, { command: `macho --${mode}`, client: 'macho', targetPath: target, json: jsonOut });
+    }
     return 1;
   }
 }
@@ -936,8 +951,12 @@ function runSshAsarCli(argv) {
     }
     return res.ok ? 0 : 1;
   } catch (err) {
-    console.error(err.message || String(err));
-    printDiagnosticBlock(err, { command: 'ssh-asar', client: 'remote-ssh', targetPath: srcAsar, json: jsonOut });
+    if (jsonOut) {
+      console.log(JSON.stringify({ ok: false, error: err.message || String(err) }, null, 2));
+    } else {
+      console.error(err.message || String(err));
+      printDiagnosticBlock(err, { command: 'ssh-asar', client: 'remote-ssh', targetPath: srcAsar, json: jsonOut });
+    }
     return 1;
   }
 }
@@ -1057,7 +1076,12 @@ function runLinuxTimerCli(sub, argv) {
     }
     return res.ok ? 0 : 1;
   } catch (err) {
-    console.error(err.message || String(err));
+    if (parsed.jsonOut) {
+      console.log(JSON.stringify({ ok: false, error: err.message || String(err) }, null, 2));
+    } else {
+      console.error(err.message || String(err));
+      printDiagnosticBlock(err, { command: sub, client: 'linux-timer', json: parsed.jsonOut });
+    }
     return 1;
   }
 }
@@ -1127,7 +1151,12 @@ function runWindowsTaskCli(sub, argv) {
     }
     return res.ok ? 0 : 1;
   } catch (err) {
-    console.error(err.message || String(err));
+    if (parsed.jsonOut) {
+      console.log(JSON.stringify({ ok: false, error: err.message || String(err) }, null, 2));
+    } else {
+      console.error(err.message || String(err));
+      printDiagnosticBlock(err, { command: sub, client: 'windows-task', json: parsed.jsonOut });
+    }
     return 1;
   }
 }

@@ -25,6 +25,7 @@
   - `manifest.js`：基于内容寻址的 `.orig` 备份校验（SHA-256）与 `manifest.json` 原子读写。
   - `unlock-manager.js`：多目标自动发现、无依赖 `glob` 展开、运行中进程 PID 检测、批量 `patch` / 幂等 `restore`、跨平台 `build-desktop` 以及后台静默巡检计划任务（Linux `systemd --user` 与 Windows `schtasks`）。
   - `locale.js`：零依赖系统语言检测（`zh` / `en`，支持 `AG_LANG` 覆盖）与 `tr(zhText, enText)` 翻译辅助函数。
+  - `diagnostics.js`：跨平台终端兼容性诊断日志格式化器（收集运行时环境、目标二进制元数据、Go 符号与候选分支摘要，严格遵守 `--json` / `--quiet` 与双语零混杂约束）。
   - `post-patch.js`：脚本执行完毕且成功修补后的 `求stars!!!` 终端输出与跨平台系统默认浏览器打开项目主页逻辑（含多步包装脚本防重去重与静默/非交互环境门控）。
 - `scripts/`：独立子入口脚本（`cli-unlock.js`、`desktop-unlock.js`、`vscode-unlock.js`）。
 - `windows/`、`macos/`、`linux/`：各平台原生包装脚本（`unlock-all.ps1`、`build-unlocked-app.ps1`、`macos/build-unlocked-app.sh`、`linux/build-unlocked-app.sh`）。

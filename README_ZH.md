@@ -185,7 +185,7 @@ npm run schedule:uninstall  # 等价于 node unlock.js uninstall-schedule
   - `build-desktop` 自动克隆至 `~/.local/share/Antigravity-Unlocked`，无需 `sudo` 且不影响系统包管理升级，并自动适配非特权 `userns` 沙箱。
   - 若 WSL2 / 容器环境未启用 `systemd --user` 总线，`install-schedule` 会自动给出可直接粘贴使用的 `cron` 降级命令。
 - **向后兼容**：
-  - 旧子命令别名（`pe` / `elf` / `macho`、`install-task`/`uninstall-task`/`task-status`、`install-timer`/`uninstall-timer`/`timer-status`）与 `windows/`、`macos/`、`linux/` 下的独立包装脚本均继续保留兼容。
+  - 旧子命令别名（`pe` / `elf` / `macho`、`install-task`/`uninstall-task`/`task-status`、`install-timer`/`uninstall-timer`/`timer-status`）均继续保留兼容。
 
 </details>
 

@@ -183,7 +183,7 @@ npm run schedule:uninstall  # node unlock.js uninstall-schedule
   - `build-desktop` clones into `~/.local/share/Antigravity-Unlocked` without requiring `sudo` or interfering with `apt`/`dnf` upgrades, and adapts `chrome-sandbox` for unprivileged `userns` sandboxing.
   - If `systemd --user` is unavailable (e.g., WSL2 or containers), `install-schedule` prints a ready-to-use `cron` fallback entry.
 - **Backward Compatibility**:
-  - Legacy subcommand aliases (`pe` / `elf` / `macho`, `install-task`/`uninstall-task`/`task-status`, `install-timer`/`uninstall-timer`/`timer-status`) and standalone wrapper scripts under `windows/`, `macos/`, and `linux/` remain intact for compatibility.
+  - Legacy subcommand aliases (`pe` / `elf` / `macho`, `install-task`/`uninstall-task`/`task-status`, `install-timer`/`uninstall-timer`/`timer-status`) remain intact for backward compatibility.
 
 </details>
 

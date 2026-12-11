@@ -940,43 +940,16 @@ agy_main() { agy_prepare; }
     assert.equal(elfUnlock.analyzeElfRegionUnlock(remoteLs).status, 'patched');
     assert.equal(fs.existsSync(`${remoteLs}.region_stamp`), true);
 
-    const macScriptSyntax = spawnSync('bash', ['-n', path.join(ROOT, 'macos', 'build-unlocked-app.sh')], {
-      encoding: 'utf8',
-    });
-    assert.equal(macScriptSyntax.status, 0, macScriptSyntax.stderr);
-    const linScriptSyntax = spawnSync('bash', ['-n', path.join(ROOT, 'linux', 'build-unlocked-app.sh')], {
-      encoding: 'utf8',
-    });
-    assert.equal(linScriptSyntax.status, 0, linScriptSyntax.stderr);
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }
 });
 
-test('regression audit: Windows PowerShell 5.1 BOM/CRLF safety, CLI flag validation, PE32 rejection, read-only overwrite, and background timer/task schedulers', () => {
+test('regression audit: CLI flag validation, PE32 rejection, read-only overwrite, and background timer/task schedulers', () => {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ag-audit-reg-'));
   try {
-    // 1. PowerShell 5.1 encoding & parser safety (UTF-8 BOM, CRLF, zero here-strings, zero smart quotes)
-    for (const psName of ['build-unlocked-app.ps1', 'unlock-all.ps1']) {
-      const psPath = path.join(ROOT, 'windows', psName);
-      const raw = fs.readFileSync(psPath);
-      assert.equal(raw[0], 0xef, `${psName} missing UTF-8 BOM[0]`);
-      assert.equal(raw[1], 0xbb, `${psName} missing UTF-8 BOM[1]`);
-      assert.equal(raw[2], 0xbf, `${psName} missing UTF-8 BOM[2]`);
-      const text = raw.subarray(3).toString('utf8');
-      assert.equal(text.includes('@"'), false, `${psName} should not contain @" here-string`);
-      assert.equal(text.includes('"@'), false, `${psName} should not contain "@ here-string`);
-      assert.equal(/[\u2018\u2019\u201c\u201d]/.test(text), false, `${psName} contains smart quotes`);
-      const hasCrlf = text.includes('\r\n');
-      const strippedCrlf = text.replace(/\r\n/g, '');
-      assert.equal(strippedCrlf.includes('\r'), false, `${psName} contains bare CR`);
-      assert.equal(hasCrlf, true, `${psName} must use CRLF`);
-      assert.equal(strippedCrlf.includes('\n'), false, `${psName} mixes CRLF and bare LF`);
-    }
-
     const gitAttr = fs.readFileSync(path.join(ROOT, '.gitattributes'), 'utf8');
-    assert.ok(gitAttr.includes('*.ps1 text eol=crlf'));
-    assert.ok(gitAttr.includes('*.sh text eol=lf'));
+    assert.ok(gitAttr.includes('*.js text eol=lf'));
 
     // 2. CLI missing-value & unknown-flag validation (exit code 2)
     for (const badArgs of [
@@ -1113,7 +1086,7 @@ test('regression audit: Windows PowerShell 5.1 BOM/CRLF safety, CLI flag validat
   }
 });
 
-test('Linux Desktop ELF64 full adaptation: official system dir guards, linux/build-unlocked-app.sh, and node unlock.js build-desktop', () => {
+test('Linux Desktop ELF64 full adaptation: official system dir guards and node unlock.js build-desktop', () => {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ag-linux-desktop-'));
   try {
     assert.equal(guards.isOfficialAntigravityPath('/opt/Antigravity/resources/bin/language_server'), true);
@@ -1149,16 +1122,17 @@ test('Linux Desktop ELF64 full adaptation: official system dir guards, linux/bui
       AG_REGION_UNLOCK_STATE_DIR: stateDir,
     };
     const rBashBuild = spawnSync(
-      'bash',
+      process.execPath,
       [
-        path.join(ROOT, 'linux', 'build-unlocked-app.sh'),
+        path.join(ROOT, 'unlock.js'),
+        'build-desktop',
         '--from',
         fakeSrcDir,
         '--app',
         bashCloneDir,
         '--create-shortcut',
       ],
-      { encoding: 'utf8', env }
+      { encoding: 'utf8', env: { ...env, AG_NO_OPEN_BROWSER: '1' } }
     );
     assert.equal(rBashBuild.status, 0, rBashBuild.stderr + rBashBuild.stdout);
     assert.equal(desktopUnlock.analyzeDesktopRegionUnlock(fakeSrcDir).status, 'unpatched');
@@ -1586,50 +1560,6 @@ test('system locale auto-detection switches terminal logs cleanly between Chines
     assert.notEqual(remErrZh.status, 0);
     assert.ok(remErrZh.stderr.includes('目标文件过小'));
 
-    if (process.platform === 'win32') {
-      for (const psScript of ['unlock-all.ps1', 'build-unlocked-app.ps1']) {
-        const psEn = spawnSync(
-          'powershell',
-          ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', path.join(ROOT, 'windows', psScript), '-Help'],
-          { encoding: 'utf8', env: enEnv }
-        );
-        assert.equal(psEn.status, 0, psEn.stderr);
-        assert.ok(psEn.stdout.includes('Usage:'));
-        assert.equal(/[\u4e00-\u9fff]/.test(psEn.stdout), false, `Unexpected CJK in ${psScript} English -Help`);
-
-        const psZh = spawnSync(
-          'powershell',
-          ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', path.join(ROOT, 'windows', psScript), '-Help'],
-          { encoding: 'utf8', env: zhEnv }
-        );
-        assert.equal(psZh.status, 0, psZh.stderr);
-        assert.ok(psZh.stdout.includes('用法:'));
-      }
-    }
-
-    let bashBin = null;
-    const bashProbe = spawnSync('bash', ['--version'], { encoding: 'utf8' });
-    if (bashProbe.status === 0) {
-      bashBin = 'bash';
-    } else if (process.platform === 'win32' && fs.existsSync('C:\\Program Files\\Git\\bin\\bash.exe')) {
-      bashBin = 'C:\\Program Files\\Git\\bin\\bash.exe';
-    }
-    if (bashBin) {
-      for (const relScript of [['linux', 'build-unlocked-app.sh'], ['macos', 'build-unlocked-app.sh']]) {
-        const shPath = path.join(ROOT, ...relScript);
-        const shSyntax = spawnSync(bashBin, ['-n', shPath], { encoding: 'utf8' });
-        assert.equal(shSyntax.status, 0, shSyntax.stderr);
-
-        const shEn = spawnSync(bashBin, [shPath, '--help'], { encoding: 'utf8', env: enEnv });
-        assert.equal(shEn.status, 0, shEn.stderr);
-        assert.ok(shEn.stdout.includes('Usage:'));
-        assert.equal(/[\u4e00-\u9fff]/.test(shEn.stdout), false);
-
-        const shZh = spawnSync(bashBin, [shPath, '--help'], { encoding: 'utf8', env: zhEnv });
-        assert.equal(shZh.status, 0, shZh.stderr);
-        assert.ok(shZh.stdout.includes('用法:'));
-      }
-    }
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }
@@ -2253,7 +2183,7 @@ test('standalone Antigravity IDE adaptation: official path guards, <= 2.5.5 bund
     assert.equal(restoredModern.ok, true);
     assert.equal(Buffer.compare(fs.readFileSync(sharedWinAgy), fxPe.buf), 0);
 
-    // 3c. Linux `bash linux/build-unlocked-app.sh` & `node unlock.js status --strict` end-to-end on ~/opt/Antigravity-IDE
+    // 3c. Linux `node unlock.js build-desktop` & `node unlock.js status --strict` end-to-end on ~/opt/Antigravity-IDE
     const linHome = path.join(tmp, 'lin-modern-home');
     const linXdgData = path.join(linHome, '.local', 'share');
     const linState = path.join(linHome, '.local', 'state', 'antigravity-region-unlock');
@@ -2273,9 +2203,9 @@ test('standalone Antigravity IDE adaptation: official path guards, <= 2.5.5 bund
     };
     delete linEnv.AGY_CLI_BIN;
 
-    const rLinBash = spawnSync('bash', [path.join(ROOT, 'linux', 'build-unlocked-app.sh')], {
+    const rLinBash = spawnSync(process.execPath, [path.join(ROOT, 'unlock.js'), 'build-desktop'], {
       encoding: 'utf8',
-      env: linEnv,
+      env: { ...linEnv, AG_NO_OPEN_BROWSER: '1' },
     });
     assert.equal(rLinBash.status, 0, rLinBash.stderr + rLinBash.stdout);
     assert.ok(rLinBash.stdout.includes('[ide-agy]'));
@@ -2486,49 +2416,6 @@ test('post-patch notification opens project GitHub URL in default browser and ou
     assert.equal(rRestore.status, 0, rRestore.stderr);
     assert.equal(rRestore.stdout.includes('求stars!!!'), false);
 
-    // Windows PowerShell wrappers (`build-unlocked-app.ps1` and `unlock-all.ps1 -Apply`) emit 求stars!!! ONCE at the very end
-    if (process.platform === 'win32') {
-      const fakeOfficial = path.join(localAppData, 'Programs', 'Antigravity');
-      const fakeCloned = path.join(localAppData, 'Programs', 'Antigravity-Unlocked');
-      fs.mkdirSync(path.join(fakeOfficial, 'resources', 'bin'), { recursive: true });
-      fs.writeFileSync(path.join(fakeOfficial, 'resources', 'bin', 'language_server.exe'), fxPe.buf);
-
-      const rPsBuild = spawnSync(
-        'powershell',
-        [
-          '-NoProfile',
-          '-ExecutionPolicy',
-          'Bypass',
-          '-File',
-          path.join(ROOT, 'windows', 'build-unlocked-app.ps1'),
-          '-From',
-          fakeOfficial,
-          '-App',
-          fakeCloned,
-        ],
-        { encoding: 'utf8', env: zhEnv }
-      );
-      assert.equal(rPsBuild.status, 0, rPsBuild.stderr + rPsBuild.stdout);
-      assert.equal(countOccurrences(rPsBuild.stdout, '求stars!!!'), 1, rPsBuild.stdout);
-
-      const rPsAll = spawnSync(
-        'powershell',
-        [
-          '-NoProfile',
-          '-ExecutionPolicy',
-          'Bypass',
-          '-File',
-          path.join(ROOT, 'windows', 'unlock-all.ps1'),
-          '-Apply',
-        ],
-        { encoding: 'utf8', env: zhEnv }
-      );
-      assert.equal(rPsAll.status, 0, rPsAll.stderr + rPsAll.stdout);
-      assert.equal(countOccurrences(rPsAll.stdout, '求stars!!!'), 1, rPsAll.stdout);
-      const statusIdx = rPsAll.stdout.indexOf('=== Antigravity');
-      const starIdx = rPsAll.stdout.indexOf('求stars!!!');
-      assert.ok(statusIdx >= 0 && starIdx > statusIdx, '求stars!!! must be printed at the very end after status summary');
-    }
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }

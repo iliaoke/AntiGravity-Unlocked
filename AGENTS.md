@@ -28,7 +28,6 @@
   - `diagnostics.js`：跨平台终端兼容性诊断日志格式化器（收集运行时环境、目标二进制元数据、Go 符号与候选分支摘要，严格遵守 `--json` / `--quiet` 与双语零混杂约束）。
   - `post-patch.js`：脚本执行完毕且成功修补后的 `求stars!!!` 终端输出与跨平台系统默认浏览器打开项目主页逻辑（含多步包装脚本防重去重与静默/非交互环境门控）。
 - `scripts/`：独立子入口脚本（`cli-unlock.js`、`desktop-unlock.js`、`vscode-unlock.js`）。
-- `windows/`、`macos/`、`linux/`：各平台原生包装脚本（`unlock-all.ps1`、`build-unlocked-app.ps1`、`macos/build-unlocked-app.sh`、`linux/build-unlocked-app.sh`）。
 - `test/region-unlock.test.js`：基于内存合成二进制夹具（PE32+ / Mach-O / Universal2 / ELF64 / ASAR）的 `node:test` 自动化测试套件。
 
 ## 3. 不可破坏的安全与架构红线
@@ -50,16 +49,12 @@
    - `lib/elf-unlock.js` 生成的远端 POSIX `sh` 钩子运行于 SSH 握手流中，**严禁向 `stdout` 输出任何字节**（所有日志必须重定向至 `$agy_datadir/region-unlock.log`）。
 6. **补丁成功后置提示与浏览器触发纪律**：
    - `lib/post-patch.js` 仅在交互式修补命令成功完成时触发；在 `status`、`locate`、`restore`、`--analyze`、`--dry-run`、`--stage-only`、`--quiet`（后台定时任务）与 `--json`（结构化标准输出）模式下**严禁**输出额外文本或打开浏览器。
-   - 多步包装脚本（如 `windows/unlock-all.ps1`、`build-unlocked-app.*`）在调用内部子步骤时须通过 `AG_SUPPRESS_POST_PATCH=1`（配合可选 `AG_POST_PATCH_MARKER`）抑制中间步骤，确保全流程末尾最多只输出一次 `求stars!!!` 并打开一次浏览器。
+   - 多步流程（如 `node unlock.js unlock`）在内部串联多个修补步骤时须确保全流程末尾最多只输出一次 `求stars!!!` 并打开一次浏览器。
 
 ## 4. 文件编码、换行符与双语国际化规范（受测试强制校验）
 
-- **Windows PowerShell 5.1 脚本（`windows/*.ps1`）**：
-  - 兼容 Windows PowerShell 5.1（`#Requires -Version 5.1`、`Set-StrictMode -Version Latest`），禁止使用 PowerShell 7+ 专属语法。
-  - 文件头部**必须包含 UTF-8 BOM（`0xEF 0xBB 0xBF`）**，且全文件**必须严格使用 `CRLF`（`\r\n`）** 换行符（不得混入裸 `LF` 或裸 `CR`）。
-  - **严禁**使用 PowerShell here-string 语法及全角弯引号（`\u2018`/`\u2019`/`\u201c`/`\u201d`）。
-- **POSIX Shell / Node.js / JSON / Markdown（`*.sh`、`*.js`、`*.json`、`*.md`）**：
-  - 遵循 `.gitattributes` 统一使用 **`LF`（`\n`）** 换行符；修改 `macos/*.sh` 或 `linux/*.sh` 后须通过 `bash -n` 语法检查。
+- **Node.js / JSON / Markdown（`*.js`、`*.json`、`*.md`）**：
+  - 遵循 `.gitattributes` 统一使用 **`LF`（`\n`）** 换行符。
 - **终端双语自适应（`zh` / `en`）**：
   - 所有面向用户的终端输出与报错信息必须通过 `lib/locale.js` 的 `tr(zh, en)`（或脚本中的 `Select-Msg` / `msg_ln`）提供中英双语。
   - 在英文环境（如 `LC_ALL=en_US.UTF-8` 或 `AG_LANG=en`）下，标准输出与标准错误**不得包含任何中日韩汉字字符**（测试套件会对英文输出执行 `/[\u4e00-\u9fff]/` 零命中校验）。

@@ -2897,3 +2897,83 @@ test('unified cross-platform CLI: unlock, binary auto-detect, remove-desktop, re
     fs.rmSync(tmp, { recursive: true, force: true });
   }
 });
+
+test('managed runtime staging & OS-native path triggers (systemd .path / launchd WatchPaths) with self-stage guard and cleanup', () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ag-path-trigger-'));
+  try {
+    const geminiBin = path.join(tmp, '.gemini', 'bin');
+    fs.mkdirSync(geminiBin, { recursive: true });
+
+    const xdgConfigHome = path.join(tmp, 'xdg-config');
+    const xdgStateHome = path.join(tmp, 'xdg-state');
+
+    // 1. Linux systemd --user .path unit + staged runtime (unlock.js + lib/ + scripts/)
+    const linInstall = unlockManager.installLinuxTimer({
+      homeDir: tmp,
+      xdgConfigHome,
+      xdgStateHome,
+      spawnSync: () => ({ status: 0, stdout: '', stderr: '' }),
+    });
+    assert.equal(linInstall.ok, true);
+    assert.equal(linInstall.triggerMode, 'path');
+    assert.equal(fs.existsSync(linInstall.pathUnitPath), true);
+    assert.equal(fs.existsSync(linInstall.servicePath), true);
+    assert.equal(fs.existsSync(linInstall.runtimeScript), true);
+    const runtimeDir = path.dirname(linInstall.runtimeScript);
+    assert.equal(fs.existsSync(path.join(runtimeDir, 'lib', 'unlock-manager.js')), true);
+    assert.equal(fs.existsSync(path.join(runtimeDir, 'scripts', 'desktop-unlock.js')), true);
+
+    const pathUnitText = fs.readFileSync(linInstall.pathUnitPath, 'utf8');
+    assert.ok(pathUnitText.includes(`PathChanged=${geminiBin}`), pathUnitText);
+    assert.ok(pathUnitText.includes('TriggerLimitIntervalSec=10s'), pathUnitText);
+
+    // 2. Staged runtime executes cleanly outside the original repository directory
+    const stagedStatus = spawnSync(
+      process.execPath,
+      [linInstall.runtimeScript, 'status', '--json'],
+      { cwd: os.tmpdir(), encoding: 'utf8', env: { ...process.env, AG_LANG: 'en_US' } }
+    );
+    assert.equal(stagedStatus.status, 0, stagedStatus.stderr + stagedStatus.stdout);
+
+    // 3. Self-stage guard: re-staging from inside the staged runtime itself must not delete itself
+    const stagedManager = require(path.join(runtimeDir, 'lib', 'unlock-manager.js'));
+    const selfStaged = stagedManager.stageManagedRuntime({ homeDir: tmp, xdgStateHome });
+    assert.equal(path.resolve(selfStaged), path.resolve(linInstall.runtimeScript));
+    assert.equal(fs.existsSync(linInstall.runtimeScript), true);
+
+    // 4. Linux uninstall removes units and cleans up staged runtime
+    const linUninstall = unlockManager.uninstallLinuxTimer({
+      homeDir: tmp,
+      xdgConfigHome,
+      xdgStateHome,
+      spawnSync: () => ({ status: 0, stdout: '', stderr: '' }),
+    });
+    assert.equal(linUninstall.ok, true);
+    assert.equal(fs.existsSync(runtimeDir), false);
+    assert.equal(fs.existsSync(linInstall.pathUnitPath), false);
+
+    // 5. macOS launchd WatchPaths + ThrottleInterval + uninstall cleanup
+    const macInstall = unlockManager.installMacLaunchAgent({
+      platform: 'darwin',
+      homeDir: tmp,
+      spawnSync: () => ({ status: 0, stdout: '', stderr: '' }),
+    });
+    assert.equal(macInstall.ok, true);
+    assert.equal(macInstall.triggerMode, 'watch-paths');
+    const plistText = fs.readFileSync(macInstall.plistPath, 'utf8');
+    assert.ok(plistText.includes('<key>WatchPaths</key>'), plistText);
+    assert.ok(plistText.includes(`<string>${geminiBin}</string>`), plistText);
+    assert.ok(plistText.includes('<key>ThrottleInterval</key>'), plistText);
+    assert.equal(fs.existsSync(macInstall.runtimeScript), true);
+
+    const macUninstall = unlockManager.uninstallMacLaunchAgent({
+      platform: 'darwin',
+      homeDir: tmp,
+      spawnSync: () => ({ status: 0, stdout: '', stderr: '' }),
+    });
+    assert.equal(macUninstall.ok, true);
+    assert.equal(fs.existsSync(path.dirname(macInstall.runtimeScript)), false);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});

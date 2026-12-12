@@ -1055,38 +1055,52 @@ function runLinuxTimerCli(sub, argv) {
   try {
     if (sub === 'install-timer') {
       const res = unlockManager.installLinuxTimer({ intervalMinutes: parsed.intervalMinutes });
+      const triggerUnitName = `${unlockManager.SYSTEMD_SERVICE_NAME}.${res.triggerMode === 'path' ? 'path' : 'timer'}`;
+      const triggerUnitPath = res.triggerMode === 'path' ? res.pathUnitPath : res.timerPath;
       if (parsed.jsonOut) {
         console.log(JSON.stringify(res, null, 2));
       } else if (!res.ok) {
         console.error(
           tr(
-            `已写入 ${res.servicePath} 和 ${res.timerPath}`,
-            `Wrote ${res.servicePath} and ${res.timerPath}`
+            `已写入 ${res.servicePath} 和 ${triggerUnitPath}`,
+            `Wrote ${res.servicePath} and ${triggerUnitPath}`
           )
         );
         console.error(
           tr(
             '但 systemctl --user 启用失败（当前会话可能没有 systemd 用户总线）：',
-            'However, systemctl --user failed to enable the timer (user systemd bus may be unavailable):'
+            'However, systemctl --user failed to enable the unit (user systemd bus may be unavailable):'
           )
         );
         console.error(`  ${res.systemctlError}`);
         console.error(
           tr(
-            `可手动启用: systemctl --user daemon-reload && systemctl --user enable --now ${unlockManager.SYSTEMD_SERVICE_NAME}.timer`,
-            `Enable manually: systemctl --user daemon-reload && systemctl --user enable --now ${unlockManager.SYSTEMD_SERVICE_NAME}.timer`
+            `可手动启用: systemctl --user daemon-reload && systemctl --user enable --now ${triggerUnitName}`,
+            `Enable manually: systemctl --user daemon-reload && systemctl --user enable --now ${triggerUnitName}`
           )
         );
         console.error(tr(`或改用 cron: ${res.cronFallback}`, `Or use cron instead: ${res.cronFallback}`));
       } else {
-        console.log(
-          tr(
-            `已启用 ${unlockManager.SYSTEMD_SERVICE_NAME}.timer（每 ${res.intervalMinutes} 分钟自动巡检一次）`,
-            `Enabled ${unlockManager.SYSTEMD_SERVICE_NAME}.timer (auto-check every ${res.intervalMinutes} minutes)`
-          )
-        );
-        console.log(`  service: ${res.servicePath}`);
-        console.log(`  timer:   ${res.timerPath}`);
+        if (res.triggerMode === 'path') {
+          console.log(
+            tr(
+              `已启用 ${triggerUnitName}（目录变更触发）`,
+              `Enabled ${triggerUnitName} (directory change trigger)`
+            )
+          );
+          console.log(`  service: ${res.servicePath}`);
+          console.log(`  path:    ${res.pathUnitPath}`);
+        } else {
+          console.log(
+            tr(
+              `已启用 ${triggerUnitName}（每 ${res.intervalMinutes} 分钟自动巡检一次）`,
+              `Enabled ${triggerUnitName} (auto-check every ${res.intervalMinutes} minutes)`
+            )
+          );
+          console.log(`  service: ${res.servicePath}`);
+          console.log(`  timer:   ${res.timerPath}`);
+        }
+        if (res.runtimeScript) console.log(`  runtime: ${res.runtimeScript}`);
       }
       return res.ok ? 0 : 1;
     }

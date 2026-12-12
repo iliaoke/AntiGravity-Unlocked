@@ -99,3 +99,13 @@ npm test                                                            # Run zero-d
 ## Community & Acknowledgments
 
 Thanks to the [LINUX DO](https://linux.do) community and all users for feedback and real-device testing. For bug reports or new client/platform support, open a [GitHub Issue](https://github.com/iliaoke/AntiGravity-Unlocked/issues).
+
+## Star History
+
+<a href="https://star-history.com/#iliaoke/AntiGravity-Unlocked&Date">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/svg?repos=iliaoke/AntiGravity-Unlocked&type=Date&theme=dark" />
+    <source media="(prefers-color-scheme: light)" srcset="https://api.star-history.com/svg?repos=iliaoke/AntiGravity-Unlocked&type=Date" />
+    <img alt="Star History Chart" src="https://api.star-history.com/svg?repos=iliaoke/AntiGravity-Unlocked&type=Date" />
+  </picture>
+</a>

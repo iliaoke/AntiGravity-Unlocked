@@ -99,3 +99,14 @@ npm test                                                            # 运行零�
 ## 社区与致谢
 
 感谢 [LINUX DO](https://linux.do) 社区与所有参与实机测试和反馈的用户。问题反馈与新版本适配请前往 [GitHub Issues](https://github.com/iliaoke/AntiGravity-Unlocked/issues)。
+
+
+## Star 趋势
+
+<a href="https://star-history.com/#iliaoke/AntiGravity-Unlocked&Date">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/svg?repos=iliaoke/AntiGravity-Unlocked&type=Date&theme=dark" />
+    <source media="(prefers-color-scheme: light)" srcset="https://api.star-history.com/svg?repos=iliaoke/AntiGravity-Unlocked&type=Date" />
+    <img alt="Star 趋势图" src="https://api.star-history.com/svg?repos=iliaoke/AntiGravity-Unlocked&type=Date" />
+  </picture>
+</a>

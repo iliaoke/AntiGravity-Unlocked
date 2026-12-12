@@ -1518,34 +1518,61 @@ function runUnifiedScheduleCli(sub, argv) {
               `Registered Windows Scheduled Task ${res.taskName} (silent auto-check every ${res.intervalMinutes} minutes)`
             )
           );
+          if (res.runtimeScript) console.log(`  runtime: ${res.runtimeScript}`);
         }
       } else if (res.scheduler === 'launchd') {
         if (!res.ok) {
           console.error(tr(`已写入 ${res.plistPath}，但 launchctl 加载失败: ${res.error}`, `Wrote ${res.plistPath}, but launchctl load failed: ${res.error}`));
         } else {
-          console.log(
-            tr(
-              `已启用 macOS LaunchAgent ${res.label}（每 ${res.intervalMinutes} 分钟静默巡检一次）`,
-              `Enabled macOS LaunchAgent ${res.label} (silent auto-check every ${res.intervalMinutes} minutes)`
-            )
-          );
-          console.log(`  plist: ${res.plistPath}`);
+          if (res.triggerMode === 'watch-paths') {
+            console.log(
+              tr(
+                `已启用 macOS LaunchAgent ${res.label}（WatchPaths 目录变更触发）`,
+                `Enabled macOS LaunchAgent ${res.label} (WatchPaths directory trigger)`
+              )
+            );
+          } else {
+            console.log(
+              tr(
+                `已启用 macOS LaunchAgent ${res.label}（每 ${res.intervalMinutes} 分钟静默巡检一次）`,
+                `Enabled macOS LaunchAgent ${res.label} (silent auto-check every ${res.intervalMinutes} minutes)`
+              )
+            );
+          }
+          console.log(`  plist:   ${res.plistPath}`);
+          if (res.runtimeScript) console.log(`  runtime: ${res.runtimeScript}`);
+          if (Array.isArray(res.watchPaths) && res.watchPaths.length > 0) {
+            console.log(`  watch:   ${res.watchPaths.join(', ')}`);
+          }
         }
       } else {
+        const triggerUnitPath = res.triggerMode === 'path' ? res.pathUnitPath : res.timerPath;
         if (!res.ok) {
-          console.error(tr(`已写入 ${res.servicePath} 和 ${res.timerPath}`, `Wrote ${res.servicePath} and ${res.timerPath}`));
-          console.error(tr('但 systemctl --user 启用失败（当前会话可能没有 systemd 用户总线）：', 'However, systemctl --user failed to enable the timer (user systemd bus may be unavailable):'));
+          console.error(tr(`已写入 ${res.servicePath} 和 ${triggerUnitPath}`, `Wrote ${res.servicePath} and ${triggerUnitPath}`));
+          console.error(tr('但 systemctl --user 启用失败（当前会话可能没有 systemd 用户总线）：', 'However, systemctl --user failed to enable the unit (user systemd bus may be unavailable):'));
           console.error(`  ${res.systemctlError}`);
           console.error(tr(`或改用 cron: ${res.cronFallback}`, `Or use cron instead: ${res.cronFallback}`));
         } else {
-          console.log(
-            tr(
-              `已启用 ${unlockManager.SYSTEMD_SERVICE_NAME}.timer（每 ${res.intervalMinutes} 分钟自动巡检一次）`,
-              `Enabled ${unlockManager.SYSTEMD_SERVICE_NAME}.timer (auto-check every ${res.intervalMinutes} minutes)`
-            )
-          );
-          console.log(`  service: ${res.servicePath}`);
-          console.log(`  timer:   ${res.timerPath}`);
+          if (res.triggerMode === 'path') {
+            console.log(
+              tr(
+                `已启用 ${unlockManager.SYSTEMD_SERVICE_NAME}.path（目录变更触发）`,
+                `Enabled ${unlockManager.SYSTEMD_SERVICE_NAME}.path (directory change trigger)`
+              )
+            );
+            console.log(`  service: ${res.servicePath}`);
+            console.log(`  path:    ${res.pathUnitPath}`);
+          } else {
+            console.log(
+              tr(
+                `已启用 ${unlockManager.SYSTEMD_SERVICE_NAME}.timer（每 ${res.intervalMinutes} 分钟自动巡检一次）`,
+                `Enabled ${unlockManager.SYSTEMD_SERVICE_NAME}.timer (auto-check every ${res.intervalMinutes} minutes)`
+              )
+            );
+            console.log(`  service: ${res.servicePath}`);
+            console.log(`  timer:   ${res.timerPath}`);
+          }
+          if (res.runtimeScript) console.log(`  runtime: ${res.runtimeScript}`);
         }
       }
       return res.ok ? 0 : 1;

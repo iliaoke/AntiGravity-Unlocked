@@ -1034,6 +1034,7 @@ test('regression audit: CLI flag validation, PE32 rejection, read-only overwrite
     const xdgConfigHome = path.join(tmp, 'xdg-config');
     const mockSystemctlCalls = [];
     const timerInstall = unlockManager.installLinuxTimer({
+      homeDir: tmp,
       xdgConfigHome,
       intervalMinutes: 15,
       spawnSync: (cmd, args) => {
@@ -1054,6 +1055,7 @@ test('regression audit: CLI flag validation, PE32 rejection, read-only overwrite
     assert.equal(timerStatus.ok, true);
 
     const timerUninstall = unlockManager.uninstallLinuxTimer({
+      homeDir: tmp,
       xdgConfigHome,
       spawnSync: () => ({ status: 0, stdout: '', stderr: '' }),
     });

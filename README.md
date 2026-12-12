@@ -52,7 +52,7 @@ node unlock.js restore --include-desktop
 
 ### Background Auto-Repair (Survive Silent Updates)
 
-When enabled, `install-schedule` stages a self-contained runtime copy (`unlock.js` + `lib/`) into your OS state directory under `runtime/`, so **moving or deleting the cloned repo afterward will not break background auto-repair**. macOS and Linux default to OS-native path triggers (`launchd WatchPaths` / `systemd --user .path`) and only invoke the patcher when watched directories change; nothing is staged if you never enable scheduling.
+When enabled, `install-schedule` stages a self-contained runtime copy (`unlock.js` + `lib/` + `scripts/`) into your OS state directory under `runtime/`, so **moving or deleting the cloned repo afterward will not break background auto-repair**. macOS and Linux default to OS-native path triggers (`launchd WatchPaths` / `systemd --user .path`) and only invoke the patcher when watched directories change; nothing is staged if you never enable scheduling.
 
 ```bash
 node unlock.js install-schedule                         # Install & enable (Windows / polling fallback accepts --interval-minutes 10)

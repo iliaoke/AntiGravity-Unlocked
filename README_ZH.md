@@ -15,8 +15,8 @@
 | 平台 | 架构 / 格式 | 默认桌面副本路径 | 后台自动巡检 |
 | :--- | :--- | :--- | :--- |
 | **Windows 11** | `x64` / `ARM64` (PE32+) | `%LOCALAPPDATA%\Programs\Antigravity-Unlocked` | `schtasks` |
-| **macOS** | `ARM64` / `x86-64` / `Universal2` (Mach-O) | `/Applications/Antigravity-Unlocked.app` | `launchd` |
-| **Linux / WSL2** | `x86-64` / `arm64` (ELF64) | `~/.local/share/Antigravity-Unlocked` | `systemd --user` / `cron` |
+| **macOS** | `ARM64` / `x86-64` / `Universal2` (Mach-O) | `/Applications/Antigravity-Unlocked.app` | `launchd` (`WatchPaths`) |
+| **Linux / WSL2** | `x86-64` / `arm64` (ELF64) | `~/.local/share/Antigravity-Unlocked` | `systemd --user` (`.path` / `cron`) |
 
 ## 快速开始
 
@@ -52,10 +52,12 @@ node unlock.js restore --include-desktop
 
 ### 后台自动巡检（防静默更新覆盖）
 
+启用后会自动将运行脚本固化到系统状态目录的 `runtime/` 下，**后续移动或删除本仓库目录不会影响后台巡检**；macOS 与 Linux 默认采用 OS 原生目录变更触发（`launchd WatchPaths` / `systemd --user .path`），仅在目标目录变化时按需拉起；未启用后台巡检时不会创建任何固化文件。
+
 ```bash
-node unlock.js install-schedule --interval-minutes 10   # 安装并启用（默认每 10 分钟）
+node unlock.js install-schedule                         # 安装并启用（Windows / 降级轮询可附加 --interval-minutes 10）
 node unlock.js schedule-status                          # 查看状态
-node unlock.js uninstall-schedule                       # 卸载定时任务
+node unlock.js uninstall-schedule                       # 卸载后台任务并清理固化副本
 ```
 
 <details>
@@ -87,9 +89,9 @@ npm test                                                            # 运行零�
 <details>
 <summary><strong>各平台注意事项与工作原理</strong></summary>
 
-- **Windows 11**：修补或还原 `agy.exe` / VSCode 扩展前请先关闭 VSCode 与 `agy` 终端，避免文件被占用；桌面副本会自动清理失效 Authenticode 并重算 PE CheckSum。
-- **macOS**：自动穿透 Homebrew wrapper；修补与还原均使用原子 `rename` 刷新 inode 避免 `cs_blob` 导致 `SIGKILL`，桌面副本自动分级重签并清除 `com.apple.quarantine`。
-- **Linux / WSL2**：桌面副本克隆至用户目录，无需 `sudo` 且适配非特权 `userns` 沙箱；不支持 `systemd --user` 的环境（如 WSL2 / 容器）会输出 `cron` 降级命令。
+- **Windows 11**：修补或还原 `agy.exe` / VSCode 扩展前请先关闭 VSCode 与 `agy` 终端，避免文件被占用；桌面副本会自动清理失效 Authenticode 并重算 PE CheckSum；后台巡检固化至 `%LOCALAPPDATA%\antigravity-region-unlock\runtime`。
+- **macOS**：自动穿透 Homebrew wrapper；修补与还原均使用原子 `rename` 刷新 inode 避免 `cs_blob` 导致 `SIGKILL`，桌面副本自动分级重签并清除 `com.apple.quarantine`；后台巡检优先使用 `launchd WatchPaths`（含 10s 防抖）并固化至 `~/Library/Application Support/antigravity-region-unlock/runtime`。
+- **Linux / WSL2**：桌面副本克隆至用户目录，无需 `sudo` 且适配非特权 `userns` 沙箱；后台巡检优先使用 `systemd --user` 的 `.path` 单元（`PathChanged=`）并固化至 `~/.local/state/antigravity-region-unlock/runtime`，不支持 `systemd --user` 的环境（如 WSL2 / 容器）会输出指向固化脚本的 `cron` 降级命令。
 - **工作原理**：纯 Node.js 解析 PE32+ / Mach-O / ELF64 容器与 Go `.gopclntab` 符号表，自适应匹配地区校验循环特征并执行单分支改写（不硬编码版本哈希或固定偏移），全程保留白名单逻辑熔断保护与原始 `.orig` / `manifest.json` 备份。
 
 </details>

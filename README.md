@@ -15,8 +15,8 @@ A zero-dependency, cross-platform region restriction unlocker for Google Antigra
 | Platform | Architecture / Format | Default Cloned Desktop Path | Background Auto-Repair |
 | :--- | :--- | :--- | :--- |
 | **Windows 11** | `x64` / `ARM64` (PE32+) | `%LOCALAPPDATA%\Programs\Antigravity-Unlocked` | `schtasks` |
-| **macOS** | `ARM64` / `x86-64` / `Universal2` (Mach-O) | `/Applications/Antigravity-Unlocked.app` | `launchd` |
-| **Linux / WSL2** | `x86-64` / `arm64` (ELF64) | `~/.local/share/Antigravity-Unlocked` | `systemd --user` / `cron` |
+| **macOS** | `ARM64` / `x86-64` / `Universal2` (Mach-O) | `/Applications/Antigravity-Unlocked.app` | `launchd` (`WatchPaths`) |
+| **Linux / WSL2** | `x86-64` / `arm64` (ELF64) | `~/.local/share/Antigravity-Unlocked` | `systemd --user` (`.path` / `cron`) |
 
 ## Quick Start
 
@@ -52,10 +52,12 @@ node unlock.js restore --include-desktop
 
 ### Background Auto-Repair (Survive Silent Updates)
 
+When enabled, `install-schedule` stages a self-contained runtime copy (`unlock.js` + `lib/`) into your OS state directory under `runtime/`, so **moving or deleting the cloned repo afterward will not break background auto-repair**. macOS and Linux default to OS-native path triggers (`launchd WatchPaths` / `systemd --user .path`) and only invoke the patcher when watched directories change; nothing is staged if you never enable scheduling.
+
 ```bash
-node unlock.js install-schedule --interval-minutes 10   # Install & enable (default: every 10 min)
+node unlock.js install-schedule                         # Install & enable (Windows / polling fallback accepts --interval-minutes 10)
 node unlock.js schedule-status                          # Check scheduler status
-node unlock.js uninstall-schedule                       # Remove background schedule
+node unlock.js uninstall-schedule                       # Remove schedule and clean up staged runtime
 ```
 
 <details>
@@ -88,8 +90,8 @@ npm test                                                            # Run zero-d
 <summary><strong>Platform Notes &amp; How It Works</strong></summary>
 
 - **Windows 11**: Close running VSCode windows and `agy` sessions before patching or restoring `agy.exe` to avoid file locks. `build-desktop` strips stale Authenticode tables and recalculates PE `CheckSum`.
-- **macOS**: Automatically resolves Homebrew Cask wrappers; patching and `restore` use atomic `rename` to refresh inodes and prevent kernel `cs_blob` `SIGKILL` crashes. `build-desktop` re-signs inner/outer bundles and clears `com.apple.quarantine`.
-- **Linux / WSL2**: Clones Desktop copies into user space without `sudo` and adapts `chrome-sandbox` for unprivileged `userns`. Prints a ready-to-use `cron` fallback when `systemd --user` is unavailable.
+- **macOS**: Automatically resolves Homebrew Cask wrappers; patching and `restore` use atomic `rename` to refresh inodes and prevent kernel `cs_blob` `SIGKILL` crashes. `build-desktop` re-signs inner/outer bundles and clears `com.apple.quarantine`. Background repair defaults to `launchd WatchPaths` (10s throttle) staged under `~/Library/Application Support/antigravity-region-unlock/runtime`.
+- **Linux / WSL2**: Clones Desktop copies into user space without `sudo` and adapts `chrome-sandbox` for unprivileged `userns`. Background repair defaults to a `systemd --user` `.path` unit (`PathChanged=`) staged under `~/.local/state/antigravity-region-unlock/runtime`, and prints a `cron` fallback pointing to the staged script when `systemd --user` is unavailable.
 - **How It Works**: Pure Node.js parses PE32+ / Mach-O / ELF64 containers and Go `.gopclntab` symbol tables, adaptively matches region-check loops without hardcoded version hashes or offsets, applies a single-branch bypass with a fail-closed guard on allowlist logic, and preserves original `.orig` / `manifest.json` backups.
 
 </details>

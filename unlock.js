@@ -34,6 +34,7 @@ const { isChineseLocale, tr } = require('./lib/locale');
 const { notifyPatchSuccess } = require('./lib/post-patch');
 const { printDiagnosticBlock } = require('./lib/diagnostics');
 const unlockManager = require('./lib/unlock-manager');
+const manifest = require('./lib/manifest');
 
 const { DEFAULT_CLONED_MAC_APP, discoverLinuxHubServers } = unlockManager;
 
@@ -161,11 +162,20 @@ function runStatus(argv) {
     return 0;
   }
 
+  const manifestCheck = manifest.tryLoadBackupManifest(opts);
+  const manifestWarning = manifestCheck.corrupt
+    ? tr(
+        `⚠️ 备份清单已损坏，restore 可能不可用；请检查 ${manifest.getManifestPath(opts)}（status 不会自动覆写）`,
+        `⚠️ Backup manifest is corrupt; restore may be unavailable. Inspect ${manifest.getManifestPath(opts)} (status will not overwrite it)`
+      )
+    : null;
+
   if (opts.hasFilterFlag) {
     const inspected = unlockManager.inspectDiscoveredTargets(opts);
     if (opts.json) {
-      console.log(JSON.stringify({ ok: true, ...inspected }, null, 2));
+      console.log(JSON.stringify({ ok: true, ...inspected, manifestWarning }, null, 2));
     } else if (!opts.quiet) {
+      if (manifestWarning) console.log(manifestWarning);
       console.log(`antigravity-unlock v${unlockManager.TOOL_VERSION}  state=${inspected.stateDir}`);
       if (inspected.targets.length === 0) {
         console.log(
@@ -224,6 +234,7 @@ function runStatus(argv) {
     desktopClonedApp: null,
     linuxHubServers: [],
     runningPids: {},
+    manifestWarning,
   };
 
   if (process.platform === 'darwin' && fs.existsSync(DEFAULT_CLONED_MAC_APP)) {
@@ -264,6 +275,7 @@ function runStatus(argv) {
   };
 
   if (!opts.quiet) {
+    if (manifestWarning) console.log(manifestWarning);
     console.log(
       tr(
         `=== Antigravity 地区解锁状态 (${report.platform} / ${report.arch}) ===`,
@@ -454,7 +466,22 @@ function runRestoreCli(argv) {
     return 0;
   }
 
-  const res = unlockManager.runBatchRestore(opts);
+  // `--json` must always emit one JSON document: convert an unexpected restore
+  // failure into a structured payload instead of letting it crash with a stack.
+  let res;
+  try {
+    res = unlockManager.runBatchRestore(opts);
+  } catch (err) {
+    res = {
+      ok: false,
+      code: (err && err.code) || 'RESTORE_FAILED',
+      ...(err && err.code === 'MANIFEST_CORRUPT' ? { corrupt: true } : {}),
+      error: (err && err.message) || String(err),
+      manifestPath: manifest.getManifestPath(opts),
+      ...(err && err.quarantinePath ? { quarantinePath: err.quarantinePath } : {}),
+      results: [],
+    };
+  }
   let desktopCleanup = null;
   if (opts.includeDesktop) {
     try {
@@ -464,9 +491,19 @@ function runRestoreCli(argv) {
     }
   }
   const quiet = opts.quiet || opts.json;
+  // A restore-level structured failure (corrupt/locked manifest → `code` set,
+  // `results: []`) must never be masked by a successful desktop cleanup: the
+  // JSON `ok` flag and the exit code have to agree with `code`/`corrupt`.
+  // The legacy "no backup records + desktop copy cleaned" success path (no
+  // `code`, no corruption flag) keeps returning success.
+  const structuredRestoreFailure = Boolean(res.code || res.corrupt);
+  const emptyRecordsSucceeded =
+    !structuredRestoreFailure &&
+    !res.ok &&
+    res.results.length === 0 &&
+    Boolean(desktopCleanup && desktopCleanup.ok);
   const combinedOk =
-    (res.results.length > 0 ? res.ok : Boolean(desktopCleanup && desktopCleanup.ok)) &&
-    (!desktopCleanup || desktopCleanup.ok);
+    (res.ok || emptyRecordsSucceeded) && (!desktopCleanup || desktopCleanup.ok);
 
   if (opts.json) {
     const payload = desktopCleanup

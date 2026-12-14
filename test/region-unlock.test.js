@@ -5,10 +5,11 @@ const assert = require('node:assert/strict');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
-const { spawnSync } = require('child_process');
+const { spawnSync, spawn } = require('child_process');
 
 const ROOT = path.resolve(__dirname, '..');
 const locale = require('../lib/locale');
+const { sha256Buffer } = require('../lib/binary-utils');
 const guards = require('../lib/guards');
 const manifest = require('../lib/manifest');
 const machoUnlock = require('../lib/macho-unlock');
@@ -2973,6 +2974,380 @@ test('managed runtime staging & OS-native path triggers (systemd .path / launchd
     });
     assert.equal(macUninstall.ok, true);
     assert.equal(fs.existsSync(path.dirname(macInstall.runtimeScript)), false);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('manifest: createVerifiedBackup verification failure leaves no .orig/.tmp residue and retry succeeds', () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ag-manifest-atomic-'));
+  try {
+    const backupDir = path.join(tmp, 'backups');
+    const src = path.join(tmp, 'language_server');
+    fs.writeFileSync(src, Buffer.from('verified-backup-payload'));
+    const goodSha = sha256Buffer(fs.readFileSync(src));
+    const badSha = 'deadbeef'.repeat(8);
+
+    assert.throws(() => manifest.createVerifiedBackup(src, badSha, { backupDir }), /SHA-256/);
+    const afterFail = fs.readdirSync(backupDir);
+    assert.equal(afterFail.filter((f) => f.endsWith('.orig')).length, 0, afterFail.join(','));
+    assert.equal(afterFail.filter((f) => f.includes('.tmp')).length, 0, afterFail.join(','));
+
+    const dest = manifest.createVerifiedBackup(src, goodSha, { backupDir });
+    assert.equal(fs.existsSync(dest), true);
+    assert.equal(sha256Buffer(fs.readFileSync(dest)), goodSha);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('manifest: createVerifiedBackup success keeps <basename>.<sha12>.orig naming and byte-identical content', () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ag-manifest-naming-'));
+  try {
+    const backupDir = path.join(tmp, 'backups');
+    const src = path.join(tmp, 'agy');
+    const payload = Buffer.from('naming-stable-payload');
+    fs.writeFileSync(src, payload);
+    const sha = sha256Buffer(payload);
+
+    const dest = manifest.createVerifiedBackup(src, sha, { backupDir });
+    assert.equal(path.basename(dest), `agy.${sha.slice(0, 12)}.orig`);
+    assert.equal(Buffer.compare(fs.readFileSync(dest), payload), 0);
+
+    // Idempotent second call reuses the verified backup.
+    assert.equal(manifest.createVerifiedBackup(src, sha, { backupDir }), dest);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('manifest: corrupt JSON is quarantined byte-identically and never silently overwritten by an empty manifest', () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ag-manifest-corrupt-'));
+  try {
+    const stateDir = path.join(tmp, 'state');
+    const backupDir = path.join(stateDir, 'backups');
+    fs.mkdirSync(backupDir, { recursive: true });
+    const manifestPath = path.join(backupDir, 'manifest.json');
+    const corruptRaw = '{"version":1,"entries":{"broken":';
+    fs.writeFileSync(manifestPath, corruptRaw);
+
+    // Read-only probe reports corruption without touching disk.
+    const probe = manifest.tryLoadBackupManifest({ stateDir });
+    assert.equal(probe.ok, false);
+    assert.equal(probe.corrupt, true);
+    assert.equal(fs.readFileSync(manifestPath, 'utf8'), corruptRaw);
+
+    let thrown;
+    try {
+      manifest.recordManifestEntry(
+        { targetPath: path.join(tmp, 't'), backupPath: path.join(tmp, 't.orig'), originalSha256: 'a'.repeat(64), patchedSha256: 'b'.repeat(64) },
+        { stateDir }
+      );
+    } catch (err) {
+      thrown = err;
+    }
+    assert.ok(thrown, 'recordManifestEntry must throw on corrupt manifest');
+    assert.equal(thrown.code, 'MANIFEST_CORRUPT');
+    assert.ok(thrown.quarantinePath && fs.existsSync(thrown.quarantinePath), thrown.quarantinePath);
+    assert.equal(fs.readFileSync(thrown.quarantinePath, 'utf8'), corruptRaw);
+    // The live manifest.json was not recreated as an empty manifest.
+    assert.equal(fs.existsSync(manifestPath), false);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('manifest: missing manifest.json (ENOENT) initializes a fresh manifest and records first entry', () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ag-manifest-enoent-'));
+  try {
+    const stateDir = path.join(tmp, 'nested-missing-state');
+    assert.equal(manifest.loadBackupManifest({ stateDir }).entries && Object.keys(manifest.loadBackupManifest({ stateDir }).entries).length, 0);
+
+    const target = path.join(tmp, 'fresh-target');
+    manifest.recordManifestEntry(
+      { targetPath: target, backupPath: `${target}.orig`, originalSha256: 'a'.repeat(64), patchedSha256: 'b'.repeat(64) },
+      { stateDir }
+    );
+    const loaded = manifest.loadBackupManifest({ stateDir });
+    assert.equal(Object.keys(loaded.entries).length, 1);
+    assert.equal(loaded.entries[manifest.normalizeManifestKey(target, process.platform)].target_path, target);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('manifest: concurrent recordManifestEntry from multiple processes loses no updates and cleans locks', async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ag-manifest-concurrent-'));
+  try {
+    const stateDir = path.join(tmp, 'state');
+    const manifestJs = path.join(ROOT, 'lib', 'manifest.js');
+    const workers = 6;
+    const runWorker = (i) =>
+      new Promise((resolve) => {
+        const target = path.join(tmp, `target-${i}`);
+        const script =
+          `const m=require(${JSON.stringify(manifestJs)});` +
+          `m.recordManifestEntry({targetPath:${JSON.stringify(target)},backupPath:${JSON.stringify(target + '.orig')},originalSha256:'a'.repeat(64),patchedSha256:'b'.repeat(64)},{stateDir:${JSON.stringify(stateDir)},platform:'linux'});`;
+        const child = spawn(process.execPath, ['-e', script], { encoding: 'utf8' });
+        child.on('close', (code) => resolve(code));
+        child.on('error', () => resolve(-1));
+      });
+    const codes = await Promise.all(Array.from({ length: workers }, (_, i) => runWorker(i)));
+    assert.deepEqual(codes, Array(workers).fill(0));
+
+    const loaded = manifest.loadBackupManifest({ stateDir });
+    assert.equal(Object.keys(loaded.entries).length, workers);
+    assert.equal(fs.existsSync(manifest.getManifestLockPath({ stateDir })), false);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('manifest: stale lock is reclaimed within timeout and live lock times out without losing writes', () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ag-manifest-lock-'));
+  try {
+    const stateDir = path.join(tmp, 'state');
+    const backupDir = path.join(stateDir, 'backups');
+    fs.mkdirSync(backupDir, { recursive: true });
+    const lockPath = path.join(backupDir, 'manifest.json.lock');
+    const target = path.join(tmp, 'lock-target');
+
+    // Stale lock: old mtime + dead owner pid → reclaimed.
+    fs.writeFileSync(lockPath, JSON.stringify({ pid: 999999, hostname: os.hostname(), created_at: '2000-01-01T00:00:00.000Z' }));
+    const old = new Date(Date.now() - 60000);
+    fs.utimesSync(lockPath, old, old);
+    manifest.recordManifestEntry(
+      { targetPath: target, backupPath: `${target}.orig`, originalSha256: 'a'.repeat(64), patchedSha256: 'b'.repeat(64) },
+      { stateDir, lockStaleMs: 10000, lockTimeoutMs: 3000 }
+    );
+    assert.equal(Object.keys(manifest.loadBackupManifest({ stateDir }).entries).length, 1);
+    assert.equal(fs.existsSync(lockPath), false);
+
+    // Live lock (own pid, fresh) → times out with MANIFEST_LOCK_TIMEOUT, no silent write.
+    fs.writeFileSync(lockPath, JSON.stringify({ pid: process.pid, hostname: os.hostname(), created_at: new Date().toISOString() }));
+    const second = path.join(tmp, 'lock-target-2');
+    assert.throws(
+      () =>
+        manifest.recordManifestEntry(
+          { targetPath: second, backupPath: `${second}.orig`, originalSha256: 'a'.repeat(64), patchedSha256: 'b'.repeat(64) },
+          { stateDir, lockStaleMs: 10000, lockTimeoutMs: 200 }
+        ),
+      (err) => err.code === 'MANIFEST_LOCK_TIMEOUT'
+    );
+    assert.equal(Object.keys(manifest.loadBackupManifest({ stateDir }).entries).length, 1);
+    fs.unlinkSync(lockPath);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('restore: corrupt manifest.json returns a structured MANIFEST_CORRUPT error and --json output stays JSON', () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ag-restore-corrupt-'));
+  try {
+    const stateDir = path.join(tmp, 'state');
+    const manifestPath = manifest.getManifestPath({ stateDir });
+    fs.mkdirSync(path.dirname(manifestPath), { recursive: true });
+    const corruptRaw = '{"version":1,"entries":{"broken":';
+    fs.writeFileSync(manifestPath, corruptRaw);
+
+    // Manager-level: a corrupt manifest is a recoverable error, never an uncaught throw.
+    let res;
+    assert.doesNotThrow(() => {
+      res = unlockManager.runBatchRestore({ stateDir });
+    });
+    assert.equal(res.ok, false);
+    assert.equal(res.code, 'MANIFEST_CORRUPT');
+    assert.equal(res.corrupt, true);
+    assert.equal(res.manifestPath, manifestPath);
+    assert.ok(res.error && res.error.length > 0);
+    assert.deepEqual(res.results, []);
+    assert.ok(res.quarantinePath && fs.existsSync(res.quarantinePath), res.quarantinePath);
+    assert.equal(fs.readFileSync(res.quarantinePath, 'utf8'), corruptRaw);
+
+    // CLI --json: stdout must remain a single JSON document (no stack trace / empty output).
+    fs.writeFileSync(manifestPath, corruptRaw);
+    const env = { ...process.env, AG_REGION_UNLOCK_STATE_DIR: stateDir, AG_NO_OPEN_BROWSER: '1' };
+    const r = spawnSync(process.execPath, [path.join(ROOT, 'unlock.js'), 'restore', '--json'], {
+      encoding: 'utf8',
+      env,
+    });
+    assert.equal(r.status, 1, r.stderr);
+    assert.equal(r.stderr.includes('ManifestCorruptError'), false, r.stderr);
+    const payload = JSON.parse(r.stdout);
+    assert.equal(payload.ok, false);
+    assert.equal(payload.code, 'MANIFEST_CORRUPT');
+    assert.equal(payload.corrupt, true);
+    assert.ok(payload.error && payload.error.length > 0);
+    assert.ok(payload.quarantinePath && fs.existsSync(payload.quarantinePath), payload.quarantinePath);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('patch: corrupt manifest.json aborts before writing the binary, leaving no patched-unrecorded target', () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ag-patch-corrupt-'));
+  try {
+    const stateDir = path.join(tmp, 'state');
+    const backupDir = path.join(stateDir, 'backups');
+    const manifestPath = path.join(backupDir, 'manifest.json');
+    fs.mkdirSync(backupDir, { recursive: true });
+    const corruptRaw = '{"version":1,"entries":{"broken":';
+    fs.writeFileSync(manifestPath, corruptRaw);
+
+    const target = path.join(tmp, 'agy.exe');
+    const fx = buildPe64Fixture({ arch: 'x86-64' });
+    fs.writeFileSync(target, fx.buf);
+    const originalSha = sha256Buffer(fx.buf);
+
+    const env = {
+      ...process.env,
+      HOME: path.join(tmp, 'home'),
+      AG_REGION_UNLOCK_STATE_DIR: stateDir,
+      AG_NO_OPEN_BROWSER: '1',
+    };
+    const r = spawnSync(
+      process.execPath,
+      [path.join(ROOT, 'unlock.js'), 'patch', '--binary', target, '--json'],
+      { encoding: 'utf8', env }
+    );
+    assert.equal(r.status, 1, r.stderr);
+    assert.equal(r.stderr.includes('ManifestCorruptError'), false, r.stderr);
+
+    const payload = JSON.parse(r.stdout);
+    assert.equal(payload.ok, false);
+    assert.equal(payload.code, 'MANIFEST_CORRUPT');
+    assert.equal(payload.corrupt, true);
+    assert.ok(payload.error && payload.error.length > 0);
+    const failed = payload.results.filter((x) => !x.ok);
+    assert.equal(failed.length, 1, JSON.stringify(payload.results));
+    assert.equal(failed[0].status, 'manifest_corrupt');
+    assert.equal(failed[0].code, 'MANIFEST_CORRUPT');
+
+    // The preflight must abort BEFORE createVerifiedBackup/atomicWriteCliBinary:
+    // the target stays byte-identical and never shows up as patched-but-unrecorded.
+    assert.equal(sha256Buffer(fs.readFileSync(target)), originalSha);
+    const backupFiles = fs.readdirSync(backupDir);
+    assert.equal(backupFiles.filter((f) => f.endsWith('.orig')).length, 0, backupFiles.join(','));
+    assert.equal(fs.existsSync(manifestPath), false);
+    const quarantined = backupFiles.filter((f) => f.includes('.corrupt.'));
+    assert.equal(quarantined.length, 1, backupFiles.join(','));
+    assert.equal(fs.readFileSync(path.join(backupDir, quarantined[0]), 'utf8'), corruptRaw);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('patch: live manifest lock times out before any write (target zero-change, no .orig, typed top-level code)', () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ag-patch-live-lock-'));
+  try {
+    const stateDir = path.join(tmp, 'state');
+    const backupDir = path.join(stateDir, 'backups');
+    fs.mkdirSync(backupDir, { recursive: true });
+    const lockPath = path.join(backupDir, 'manifest.json.lock');
+    // Live lock: fresh mtime + an alive owner pid (this process) → never stale.
+    fs.writeFileSync(
+      lockPath,
+      JSON.stringify({ pid: process.pid, hostname: os.hostname(), created_at: new Date().toISOString() })
+    );
+
+    const target = path.join(tmp, 'agy.exe');
+    const fx = buildPe64Fixture({ arch: 'x86-64' });
+    fs.writeFileSync(target, fx.buf);
+    const originalSha = sha256Buffer(fx.buf);
+
+    let res;
+    assert.doesNotThrow(() => {
+      res = unlockManager.runBatchPatch({
+        binaries: [target],
+        stateDir,
+        platform: 'linux',
+        lockStaleMs: 10000,
+        lockTimeoutMs: 300,
+      });
+    });
+    assert.equal(res.ok, false);
+    assert.equal(res.code, 'MANIFEST_LOCK_TIMEOUT');
+    assert.ok(res.error && res.error.length > 0);
+
+    const failed = res.results.filter((x) => !x.ok);
+    assert.equal(failed.length, 1, JSON.stringify(res.results));
+    assert.equal(failed[0].status, 'manifest_lock_timeout');
+    assert.equal(failed[0].code, 'MANIFEST_LOCK_TIMEOUT');
+
+    // The lock must be taken BEFORE createVerifiedBackup / atomicWriteCliBinary:
+    // a live lock timeout leaves the target byte-identical with no .orig backup.
+    assert.equal(sha256Buffer(fs.readFileSync(target)), originalSha);
+    assert.equal(fs.readdirSync(backupDir).filter((f) => f.endsWith('.orig')).length, 0);
+    assert.equal(fs.existsSync(path.join(backupDir, 'manifest.json')), false);
+    fs.unlinkSync(lockPath);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('restore: corrupt manifest with --include-desktop --json stays ok:false and exits 1', () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ag-restore-desktop-corrupt-'));
+  try {
+    const stateDir = path.join(tmp, 'state');
+    const manifestPath = manifest.getManifestPath({ stateDir });
+    fs.mkdirSync(path.dirname(manifestPath), { recursive: true });
+    const corruptRaw = '{"version":1,"entries":{"broken":';
+    fs.writeFileSync(manifestPath, corruptRaw);
+
+    const r = spawnSync(
+      process.execPath,
+      [
+        path.join(ROOT, 'unlock.js'),
+        'restore',
+        '--include-desktop',
+        '--app',
+        path.join(tmp, 'nonexistent-desktop-copy'),
+        '--json',
+      ],
+      {
+        encoding: 'utf8',
+        env: {
+          ...process.env,
+          AG_REGION_UNLOCK_STATE_DIR: stateDir,
+          AG_LANG: 'en_US',
+          AG_NO_OPEN_BROWSER: '1',
+        },
+      }
+    );
+    assert.equal(r.status, 1, r.stdout + r.stderr);
+    const payload = JSON.parse(r.stdout);
+    assert.equal(payload.ok, false);
+    assert.equal(payload.code, 'MANIFEST_CORRUPT');
+    assert.equal(payload.corrupt, true);
+    assert.ok(payload.error && payload.error.length > 0);
+    assert.equal(payload.desktopCleanup.ok, true);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('patch: multiple in-place targets record every entry under the per-target manifest lock (no self-deadlock)', () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ag-patch-multi-lock-'));
+  try {
+    const stateDir = path.join(tmp, 'state');
+    const targets = [path.join(tmp, 'agy-a.exe'), path.join(tmp, 'agy-b.exe')];
+    const fx = buildPe64Fixture({ arch: 'x86-64' });
+    for (const t of targets) fs.writeFileSync(t, fx.buf);
+
+    let res;
+    assert.doesNotThrow(() => {
+      res = unlockManager.runBatchPatch({ binaries: targets, stateDir, platform: 'linux' });
+    });
+    assert.equal(res.ok, true, JSON.stringify(res));
+    assert.equal(res.results.filter((r) => r.status === 'patched').length, 2, JSON.stringify(res.results));
+
+    const loaded = manifest.loadBackupManifest({ stateDir });
+    assert.equal(Object.keys(loaded.entries).length, 2);
+    for (const t of targets) {
+      const key = manifest.normalizeManifestKey(t, 'linux');
+      assert.ok(loaded.entries[key], `missing manifest entry for ${t}`);
+    }
+    assert.equal(fs.existsSync(manifest.getManifestLockPath({ stateDir })), false);
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }

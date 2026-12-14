@@ -34,6 +34,7 @@ const { isChineseLocale, tr } = require('./lib/locale');
 const { notifyPatchSuccess } = require('./lib/post-patch');
 const { printDiagnosticBlock } = require('./lib/diagnostics');
 const unlockManager = require('./lib/unlock-manager');
+const manifest = require('./lib/manifest');
 
 const { DEFAULT_CLONED_MAC_APP, discoverLinuxHubServers } = unlockManager;
 
@@ -161,11 +162,20 @@ function runStatus(argv) {
     return 0;
   }
 
+  const manifestCheck = manifest.tryLoadBackupManifest(opts);
+  const manifestWarning = manifestCheck.corrupt
+    ? tr(
+        `⚠️ 备份清单已损坏，restore 可能不可用；请检查 ${manifest.getManifestPath(opts)}（status 不会自动覆写）`,
+        `⚠️ Backup manifest is corrupt; restore may be unavailable. Inspect ${manifest.getManifestPath(opts)} (status will not overwrite it)`
+      )
+    : null;
+
   if (opts.hasFilterFlag) {
     const inspected = unlockManager.inspectDiscoveredTargets(opts);
     if (opts.json) {
-      console.log(JSON.stringify({ ok: true, ...inspected }, null, 2));
+      console.log(JSON.stringify({ ok: true, ...inspected, manifestWarning }, null, 2));
     } else if (!opts.quiet) {
+      if (manifestWarning) console.log(manifestWarning);
       console.log(`antigravity-unlock v${unlockManager.TOOL_VERSION}  state=${inspected.stateDir}`);
       if (inspected.targets.length === 0) {
         console.log(
@@ -224,6 +234,7 @@ function runStatus(argv) {
     desktopClonedApp: null,
     linuxHubServers: [],
     runningPids: {},
+    manifestWarning,
   };
 
   if (process.platform === 'darwin' && fs.existsSync(DEFAULT_CLONED_MAC_APP)) {
@@ -264,6 +275,7 @@ function runStatus(argv) {
   };
 
   if (!opts.quiet) {
+    if (manifestWarning) console.log(manifestWarning);
     console.log(
       tr(
         `=== Antigravity 地区解锁状态 (${report.platform} / ${report.arch}) ===`,

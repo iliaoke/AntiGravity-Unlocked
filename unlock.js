@@ -466,7 +466,21 @@ function runRestoreCli(argv) {
     return 0;
   }
 
-  const res = unlockManager.runBatchRestore(opts);
+  // `--json` must always emit one JSON document: convert an unexpected restore
+  // failure into a structured payload instead of letting it crash with a stack.
+  let res;
+  try {
+    res = unlockManager.runBatchRestore(opts);
+  } catch (err) {
+    res = {
+      ok: false,
+      code: (err && err.code) || 'RESTORE_FAILED',
+      error: (err && err.message) || String(err),
+      manifestPath: manifest.getManifestPath(opts),
+      ...(err && err.quarantinePath ? { quarantinePath: err.quarantinePath } : {}),
+      results: [],
+    };
+  }
   let desktopCleanup = null;
   if (opts.includeDesktop) {
     try {

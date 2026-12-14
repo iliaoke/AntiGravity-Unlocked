@@ -3325,3 +3325,30 @@ test('restore: corrupt manifest with --include-desktop --json stays ok:false and
     fs.rmSync(tmp, { recursive: true, force: true });
   }
 });
+
+test('patch: multiple in-place targets record every entry under the per-target manifest lock (no self-deadlock)', () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ag-patch-multi-lock-'));
+  try {
+    const stateDir = path.join(tmp, 'state');
+    const targets = [path.join(tmp, 'agy-a.exe'), path.join(tmp, 'agy-b.exe')];
+    const fx = buildPe64Fixture({ arch: 'x86-64' });
+    for (const t of targets) fs.writeFileSync(t, fx.buf);
+
+    let res;
+    assert.doesNotThrow(() => {
+      res = unlockManager.runBatchPatch({ binaries: targets, stateDir, platform: 'linux' });
+    });
+    assert.equal(res.ok, true, JSON.stringify(res));
+    assert.equal(res.results.filter((r) => r.status === 'patched').length, 2, JSON.stringify(res.results));
+
+    const loaded = manifest.loadBackupManifest({ stateDir });
+    assert.equal(Object.keys(loaded.entries).length, 2);
+    for (const t of targets) {
+      const key = manifest.normalizeManifestKey(t, 'linux');
+      assert.ok(loaded.entries[key], `missing manifest entry for ${t}`);
+    }
+    assert.equal(fs.existsSync(manifest.getManifestLockPath({ stateDir })), false);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});

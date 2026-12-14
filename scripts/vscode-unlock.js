@@ -136,7 +136,13 @@ function main(argv = process.argv.slice(2)) {
       : 1;
   } catch (error) {
     if (options.json) {
-      console.log(JSON.stringify({ ok: false, error: error.message || String(error) }, null, 2));
+      console.log(
+        JSON.stringify(
+          { ok: false, ...(error && error.code ? { code: error.code } : {}), error: error.message || String(error) },
+          null,
+          2
+        )
+      );
     } else {
       console.error(error.message || String(error));
       printDiagnosticBlock(error, { command: `vscode --${options.action}`, client: 'vscode-agy', binaryPath: options.binaryPath, json: options.json });

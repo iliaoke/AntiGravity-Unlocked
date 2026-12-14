@@ -67,7 +67,13 @@ function runCli(argv = process.argv.slice(2)) {
         : analyzeAgyCli(opts.binaryPath || null, opts);
   } catch (err) {
     if (opts.json) {
-      console.log(JSON.stringify({ ok: false, error: err.message || String(err) }, null, 2));
+      console.log(
+        JSON.stringify(
+          { ok: false, ...(err && err.code ? { code: err.code } : {}), error: err.message || String(err) },
+          null,
+          2
+        )
+      );
     } else {
       console.error(err.message || String(err));
       printDiagnosticBlock(err, {

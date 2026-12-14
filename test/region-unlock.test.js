@@ -3352,3 +3352,281 @@ test('patch: multiple in-place targets record every entry under the per-target m
     fs.rmSync(tmp, { recursive: true, force: true });
   }
 });
+
+test('cli --apply: corrupt manifest aborts before .orig/binary write and retry after quarantine succeeds with a verified backup', () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ag-cli-corrupt-manifest-'));
+  try {
+    const stateDir = path.join(tmp, 'state');
+    const manifestPath = path.join(stateDir, 'backups', 'manifest.json');
+    fs.mkdirSync(path.dirname(manifestPath), { recursive: true });
+    const corruptRaw = '{"version":1,"entries":{"broken":';
+    fs.writeFileSync(manifestPath, corruptRaw);
+
+    const target = path.join(tmp, 'agy.exe');
+    const fx = buildPe64Fixture({ arch: 'x86-64' });
+    fs.writeFileSync(target, fx.buf);
+    const originalSha = sha256Buffer(fx.buf);
+    const cliBackupDir = path.join(stateDir, 'backups', 'cli-unlock');
+
+    let res;
+    assert.doesNotThrow(() => {
+      res = cliUnlock.applyAgyCliUnlock({ binaryPath: target, stateDir, platform: 'linux' });
+    });
+    assert.equal(res.ok, false);
+    assert.equal(res.code, 'MANIFEST_CORRUPT');
+    assert.ok(res.quarantinePath && fs.existsSync(res.quarantinePath), res.quarantinePath);
+    assert.equal(fs.readFileSync(res.quarantinePath, 'utf8'), corruptRaw);
+
+    // Preflight aborts BEFORE createVerifiedBackup / atomicWriteCliBinary.
+    assert.equal(sha256Buffer(fs.readFileSync(target)), originalSha);
+    const origs = fs.existsSync(cliBackupDir)
+      ? fs.readdirSync(cliBackupDir).filter((f) => f.endsWith('.orig'))
+      : [];
+    assert.equal(origs.length, 0, origs.join(','));
+    assert.equal(fs.existsSync(manifestPath), false);
+
+    // Retry with the corrupt manifest quarantined out of the way must succeed and record the entry.
+    let retry;
+    assert.doesNotThrow(() => {
+      retry = cliUnlock.applyAgyCliUnlock({ binaryPath: target, stateDir, platform: 'linux' });
+    });
+    assert.equal(retry.ok, true, retry.error);
+    assert.equal(retry.changed, true);
+    const loaded = manifest.loadBackupManifest({ stateDir });
+    const key = manifest.normalizeManifestKey(target, 'linux');
+    assert.ok(loaded.entries[key], 'missing manifest entry after successful retry');
+    assert.ok(fs.existsSync(loaded.entries[key].backup), loaded.entries[key].backup);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('cli --apply: live manifest lock returns MANIFEST_LOCK_TIMEOUT before .orig/binary write', () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ag-cli-live-lock-'));
+  try {
+    const stateDir = path.join(tmp, 'state');
+    const backupRoot = path.join(stateDir, 'backups');
+    fs.mkdirSync(backupRoot, { recursive: true });
+    const lockPath = path.join(backupRoot, 'manifest.json.lock');
+    fs.writeFileSync(
+      lockPath,
+      JSON.stringify({ pid: process.pid, hostname: os.hostname(), created_at: new Date().toISOString() })
+    );
+
+    const target = path.join(tmp, 'agy.exe');
+    const fx = buildPe64Fixture({ arch: 'x86-64' });
+    fs.writeFileSync(target, fx.buf);
+    const originalSha = sha256Buffer(fx.buf);
+
+    let res;
+    assert.doesNotThrow(() => {
+      res = cliUnlock.applyAgyCliUnlock({
+        binaryPath: target,
+        stateDir,
+        platform: 'linux',
+        lockStaleMs: 10000,
+        lockTimeoutMs: 300,
+      });
+    });
+    assert.equal(res.ok, false);
+    assert.equal(res.code, 'MANIFEST_LOCK_TIMEOUT');
+    assert.ok(res.error && res.error.length > 0);
+
+    assert.equal(sha256Buffer(fs.readFileSync(target)), originalSha);
+    const cliBackupDir = path.join(backupRoot, 'cli-unlock');
+    const origs = fs.existsSync(cliBackupDir)
+      ? fs.readdirSync(cliBackupDir).filter((f) => f.endsWith('.orig'))
+      : [];
+    assert.equal(origs.length, 0, origs.join(','));
+    assert.equal(fs.existsSync(path.join(backupRoot, 'manifest.json')), false);
+    fs.unlinkSync(lockPath);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('cli --apply: .orig backup keeps <basename>_<sha12>.orig naming, is byte-identical, and restores via runBatchRestore', () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ag-cli-backup-naming-'));
+  try {
+    const stateDir = path.join(tmp, 'state');
+    const target = path.join(tmp, 'agy');
+    const fx = buildElf64X64PieFixture();
+    fs.writeFileSync(target, fx.buf);
+    const originalSha = sha256Buffer(fx.buf);
+
+    const res = cliUnlock.applyAgyCliUnlock({ binaryPath: target, stateDir, platform: 'linux' });
+    assert.equal(res.ok, true, res.error);
+    assert.equal(res.changed, true);
+
+    const expectedBackup = path.join(
+      stateDir,
+      'backups',
+      'cli-unlock',
+      `${path.basename(target)}_${originalSha.slice(0, 12)}.orig`
+    );
+    assert.equal(res.backupPath, expectedBackup);
+    assert.ok(fs.existsSync(expectedBackup), expectedBackup);
+    assert.equal(Buffer.compare(fs.readFileSync(expectedBackup), fx.buf), 0);
+
+    const restored = unlockManager.runBatchRestore({ binaries: [target], stateDir, platform: 'linux' });
+    assert.equal(restored.ok, true, JSON.stringify(restored));
+    assert.equal(Buffer.compare(fs.readFileSync(target), fx.buf), 0);
+    assert.equal(fs.existsSync(manifest.getManifestLockPath({ stateDir })), false);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('cli --apply: pre-existing mismatched .orig returns BACKUP_HASH_MISMATCH without touching the target', () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ag-cli-backup-mismatch-'));
+  try {
+    const stateDir = path.join(tmp, 'state');
+    const target = path.join(tmp, 'agy.exe');
+    const fx = buildPe64Fixture({ arch: 'x86-64' });
+    fs.writeFileSync(target, fx.buf);
+    const originalSha = sha256Buffer(fx.buf);
+
+    const cliBackupDir = path.join(stateDir, 'backups', 'cli-unlock');
+    fs.mkdirSync(cliBackupDir, { recursive: true });
+    const backupPath = path.join(cliBackupDir, `${path.basename(target)}_${originalSha.slice(0, 12)}.orig`);
+    fs.writeFileSync(backupPath, Buffer.concat([fx.buf, Buffer.from([0xde, 0xad])]));
+
+    let res;
+    assert.doesNotThrow(() => {
+      res = cliUnlock.applyAgyCliUnlock({ binaryPath: target, stateDir, platform: 'linux' });
+    });
+    assert.equal(res.ok, false);
+    assert.equal(res.code, 'BACKUP_HASH_MISMATCH');
+    assert.ok(res.error && res.error.length > 0);
+    assert.equal(sha256Buffer(fs.readFileSync(target)), originalSha);
+    assert.equal(fs.readdirSync(cliBackupDir).filter((f) => f.includes('.tmp.')).length, 0);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('scripts/unlock.js cli|vscode --apply --json stay a single JSON document and keep typed manifest codes (no stack)', () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ag-cli-script-json-'));
+  try {
+    const stateDir = path.join(tmp, 'state');
+    const manifestPath = path.join(stateDir, 'backups', 'manifest.json');
+    const fx = buildPe64Fixture({ arch: 'x86-64' });
+
+    const cliTarget = path.join(tmp, 'agy.exe');
+    fs.writeFileSync(cliTarget, fx.buf);
+    const vsTarget = path.join(tmp, 'vs-agy.exe');
+    fs.writeFileSync(vsTarget, fx.buf);
+
+    const env = {
+      ...process.env,
+      AG_REGION_UNLOCK_STATE_DIR: stateDir,
+      AG_LANG: 'en_US',
+      AG_NO_OPEN_BROWSER: '1',
+    };
+
+    // Scenario A (corrupt manifest) through scripts/cli-unlock.js and unlock.js cli.
+    for (const argv of [
+      [path.join(ROOT, 'scripts', 'cli-unlock.js'), '--apply', '--binary', cliTarget, '--json'],
+      [path.join(ROOT, 'unlock.js'), 'cli', '--apply', '--binary', cliTarget, '--json'],
+    ]) {
+      fs.mkdirSync(path.dirname(manifestPath), { recursive: true });
+      fs.writeFileSync(manifestPath, '{"version":1,"entries":{"broken":');
+      const r = spawnSync(process.execPath, argv, { encoding: 'utf8', env });
+      assert.equal(r.status, 1, r.stderr);
+      assert.equal(r.stderr.includes('ManifestCorruptError'), false, r.stderr);
+      const payload = JSON.parse(r.stdout);
+      assert.equal(payload.ok, false);
+      assert.equal(payload.code, 'MANIFEST_CORRUPT');
+      assert.ok(payload.quarantinePath && fs.existsSync(payload.quarantinePath), payload.quarantinePath);
+    }
+
+    // Scenario A through scripts/vscode-unlock.js and unlock.js vscode.
+    for (const argv of [
+      [path.join(ROOT, 'scripts', 'vscode-unlock.js'), '--apply', '--binary', vsTarget, '--json'],
+      [path.join(ROOT, 'unlock.js'), 'vscode', '--apply', '--binary', vsTarget, '--json'],
+    ]) {
+      fs.mkdirSync(path.dirname(manifestPath), { recursive: true });
+      fs.writeFileSync(manifestPath, '{"version":1,"entries":{"broken":');
+      const r = spawnSync(process.execPath, argv, { encoding: 'utf8', env });
+      assert.equal(r.status, 1, r.stderr);
+      assert.equal(r.stderr.includes('ManifestCorruptError'), false, r.stderr);
+      const payload = JSON.parse(r.stdout);
+      assert.equal(payload.ok, false);
+      assert.equal(payload.code, 'MANIFEST_CORRUPT');
+      assert.ok(payload.quarantinePath && fs.existsSync(payload.quarantinePath), payload.quarantinePath);
+    }
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('vscode --apply live manifest lock returns MANIFEST_LOCK_TIMEOUT with no .orig and records nothing', () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ag-vscode-live-lock-'));
+  try {
+    const homeDir = path.join(tmp, 'home');
+    const stateDir = path.join(tmp, 'state');
+    const backupRoot = path.join(stateDir, 'backups');
+    fs.mkdirSync(backupRoot, { recursive: true });
+    const lockPath = path.join(backupRoot, 'manifest.json.lock');
+    fs.writeFileSync(
+      lockPath,
+      JSON.stringify({ pid: process.pid, hostname: os.hostname(), created_at: new Date().toISOString() })
+    );
+
+    const target = vscodeUnlock.getVSCodeAgyBinaryPath({ homeDir, platform: 'linux' });
+    fs.mkdirSync(path.dirname(target), { recursive: true });
+    const fx = buildElf64X64PieFixture();
+    fs.writeFileSync(target, fx.buf);
+    const originalSha = sha256Buffer(fx.buf);
+
+    let res;
+    assert.doesNotThrow(() => {
+      res = vscodeUnlock.runVSCodeAntigravityRegionUnlock({
+        action: 'apply',
+        homeDir,
+        platform: 'linux',
+        stateDir,
+        lockStaleMs: 10000,
+        lockTimeoutMs: 300,
+      });
+    });
+    assert.equal(res.ok, false);
+    assert.equal(res.code, 'MANIFEST_LOCK_TIMEOUT');
+    assert.equal(sha256Buffer(fs.readFileSync(target)), originalSha);
+    const vsBackupDir = path.join(backupRoot, 'vscode-unlock');
+    const origs = fs.existsSync(vsBackupDir)
+      ? fs.readdirSync(vsBackupDir).filter((f) => f.endsWith('.orig'))
+      : [];
+    assert.equal(origs.length, 0, origs.join(','));
+    assert.equal(fs.existsSync(path.join(backupRoot, 'manifest.json')), false);
+    fs.unlinkSync(lockPath);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('vscode --apply records the backup under kind vscode-agy in the shared manifest', () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ag-vscode-kind-'));
+  try {
+    const homeDir = path.join(tmp, 'home');
+    const stateDir = path.join(tmp, 'state');
+    const target = vscodeUnlock.getVSCodeAgyBinaryPath({ homeDir, platform: 'linux' });
+    fs.mkdirSync(path.dirname(target), { recursive: true });
+    const fx = buildElf64X64PieFixture();
+    fs.writeFileSync(target, fx.buf);
+
+    const res = vscodeUnlock.runVSCodeAntigravityRegionUnlock({
+      action: 'apply',
+      homeDir,
+      platform: 'linux',
+      stateDir,
+    });
+    assert.equal(res.ok, true, res.error);
+    const loaded = manifest.loadBackupManifest({ stateDir });
+    const entry = loaded.entries[manifest.normalizeManifestKey(target, 'linux')];
+    assert.ok(entry, 'missing vscode-agy manifest entry');
+    assert.equal(entry.kind, 'vscode-agy');
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});

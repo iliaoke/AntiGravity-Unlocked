@@ -491,9 +491,19 @@ function runRestoreCli(argv) {
     }
   }
   const quiet = opts.quiet || opts.json;
+  // A restore-level structured failure (corrupt/locked manifest → `code` set,
+  // `results: []`) must never be masked by a successful desktop cleanup: the
+  // JSON `ok` flag and the exit code have to agree with `code`/`corrupt`.
+  // The legacy "no backup records + desktop copy cleaned" success path (no
+  // `code`, no corruption flag) keeps returning success.
+  const structuredRestoreFailure = Boolean(res.code || res.corrupt);
+  const emptyRecordsSucceeded =
+    !structuredRestoreFailure &&
+    !res.ok &&
+    res.results.length === 0 &&
+    Boolean(desktopCleanup && desktopCleanup.ok);
   const combinedOk =
-    (res.results.length > 0 ? res.ok : Boolean(desktopCleanup && desktopCleanup.ok)) &&
-    (!desktopCleanup || desktopCleanup.ok);
+    (res.ok || emptyRecordsSucceeded) && (!desktopCleanup || desktopCleanup.ok);
 
   if (opts.json) {
     const payload = desktopCleanup

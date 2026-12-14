@@ -5,10 +5,11 @@ const assert = require('node:assert/strict');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
-const { spawnSync } = require('child_process');
+const { spawnSync, spawn } = require('child_process');
 
 const ROOT = path.resolve(__dirname, '..');
 const locale = require('../lib/locale');
+const { sha256Buffer } = require('../lib/binary-utils');
 const guards = require('../lib/guards');
 const manifest = require('../lib/manifest');
 const machoUnlock = require('../lib/macho-unlock');
@@ -2973,6 +2974,168 @@ test('managed runtime staging & OS-native path triggers (systemd .path / launchd
     });
     assert.equal(macUninstall.ok, true);
     assert.equal(fs.existsSync(path.dirname(macInstall.runtimeScript)), false);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('manifest: createVerifiedBackup verification failure leaves no .orig/.tmp residue and retry succeeds', () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ag-manifest-atomic-'));
+  try {
+    const backupDir = path.join(tmp, 'backups');
+    const src = path.join(tmp, 'language_server');
+    fs.writeFileSync(src, Buffer.from('verified-backup-payload'));
+    const goodSha = sha256Buffer(fs.readFileSync(src));
+    const badSha = 'deadbeef'.repeat(8);
+
+    assert.throws(() => manifest.createVerifiedBackup(src, badSha, { backupDir }), /SHA-256/);
+    const afterFail = fs.readdirSync(backupDir);
+    assert.equal(afterFail.filter((f) => f.endsWith('.orig')).length, 0, afterFail.join(','));
+    assert.equal(afterFail.filter((f) => f.includes('.tmp')).length, 0, afterFail.join(','));
+
+    const dest = manifest.createVerifiedBackup(src, goodSha, { backupDir });
+    assert.equal(fs.existsSync(dest), true);
+    assert.equal(sha256Buffer(fs.readFileSync(dest)), goodSha);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('manifest: createVerifiedBackup success keeps <basename>.<sha12>.orig naming and byte-identical content', () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ag-manifest-naming-'));
+  try {
+    const backupDir = path.join(tmp, 'backups');
+    const src = path.join(tmp, 'agy');
+    const payload = Buffer.from('naming-stable-payload');
+    fs.writeFileSync(src, payload);
+    const sha = sha256Buffer(payload);
+
+    const dest = manifest.createVerifiedBackup(src, sha, { backupDir });
+    assert.equal(path.basename(dest), `agy.${sha.slice(0, 12)}.orig`);
+    assert.equal(Buffer.compare(fs.readFileSync(dest), payload), 0);
+
+    // Idempotent second call reuses the verified backup.
+    assert.equal(manifest.createVerifiedBackup(src, sha, { backupDir }), dest);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('manifest: corrupt JSON is quarantined byte-identically and never silently overwritten by an empty manifest', () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ag-manifest-corrupt-'));
+  try {
+    const stateDir = path.join(tmp, 'state');
+    const backupDir = path.join(stateDir, 'backups');
+    fs.mkdirSync(backupDir, { recursive: true });
+    const manifestPath = path.join(backupDir, 'manifest.json');
+    const corruptRaw = '{"version":1,"entries":{"broken":';
+    fs.writeFileSync(manifestPath, corruptRaw);
+
+    // Read-only probe reports corruption without touching disk.
+    const probe = manifest.tryLoadBackupManifest({ stateDir });
+    assert.equal(probe.ok, false);
+    assert.equal(probe.corrupt, true);
+    assert.equal(fs.readFileSync(manifestPath, 'utf8'), corruptRaw);
+
+    let thrown;
+    try {
+      manifest.recordManifestEntry(
+        { targetPath: path.join(tmp, 't'), backupPath: path.join(tmp, 't.orig'), originalSha256: 'a'.repeat(64), patchedSha256: 'b'.repeat(64) },
+        { stateDir }
+      );
+    } catch (err) {
+      thrown = err;
+    }
+    assert.ok(thrown, 'recordManifestEntry must throw on corrupt manifest');
+    assert.equal(thrown.code, 'MANIFEST_CORRUPT');
+    assert.ok(thrown.quarantinePath && fs.existsSync(thrown.quarantinePath), thrown.quarantinePath);
+    assert.equal(fs.readFileSync(thrown.quarantinePath, 'utf8'), corruptRaw);
+    // The live manifest.json was not recreated as an empty manifest.
+    assert.equal(fs.existsSync(manifestPath), false);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('manifest: missing manifest.json (ENOENT) initializes a fresh manifest and records first entry', () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ag-manifest-enoent-'));
+  try {
+    const stateDir = path.join(tmp, 'nested-missing-state');
+    assert.equal(manifest.loadBackupManifest({ stateDir }).entries && Object.keys(manifest.loadBackupManifest({ stateDir }).entries).length, 0);
+
+    const target = path.join(tmp, 'fresh-target');
+    manifest.recordManifestEntry(
+      { targetPath: target, backupPath: `${target}.orig`, originalSha256: 'a'.repeat(64), patchedSha256: 'b'.repeat(64) },
+      { stateDir }
+    );
+    const loaded = manifest.loadBackupManifest({ stateDir });
+    assert.equal(Object.keys(loaded.entries).length, 1);
+    assert.equal(loaded.entries[manifest.normalizeManifestKey(target, process.platform)].target_path, target);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('manifest: concurrent recordManifestEntry from multiple processes loses no updates and cleans locks', async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ag-manifest-concurrent-'));
+  try {
+    const stateDir = path.join(tmp, 'state');
+    const manifestJs = path.join(ROOT, 'lib', 'manifest.js');
+    const workers = 6;
+    const runWorker = (i) =>
+      new Promise((resolve) => {
+        const target = path.join(tmp, `target-${i}`);
+        const script =
+          `const m=require(${JSON.stringify(manifestJs)});` +
+          `m.recordManifestEntry({targetPath:${JSON.stringify(target)},backupPath:${JSON.stringify(target + '.orig')},originalSha256:'a'.repeat(64),patchedSha256:'b'.repeat(64)},{stateDir:${JSON.stringify(stateDir)},platform:'linux'});`;
+        const child = spawn(process.execPath, ['-e', script], { encoding: 'utf8' });
+        child.on('close', (code) => resolve(code));
+        child.on('error', () => resolve(-1));
+      });
+    const codes = await Promise.all(Array.from({ length: workers }, (_, i) => runWorker(i)));
+    assert.deepEqual(codes, Array(workers).fill(0));
+
+    const loaded = manifest.loadBackupManifest({ stateDir });
+    assert.equal(Object.keys(loaded.entries).length, workers);
+    assert.equal(fs.existsSync(manifest.getManifestLockPath({ stateDir })), false);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('manifest: stale lock is reclaimed within timeout and live lock times out without losing writes', () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ag-manifest-lock-'));
+  try {
+    const stateDir = path.join(tmp, 'state');
+    const backupDir = path.join(stateDir, 'backups');
+    fs.mkdirSync(backupDir, { recursive: true });
+    const lockPath = path.join(backupDir, 'manifest.json.lock');
+    const target = path.join(tmp, 'lock-target');
+
+    // Stale lock: old mtime + dead owner pid → reclaimed.
+    fs.writeFileSync(lockPath, JSON.stringify({ pid: 999999, hostname: os.hostname(), created_at: '2000-01-01T00:00:00.000Z' }));
+    const old = new Date(Date.now() - 60000);
+    fs.utimesSync(lockPath, old, old);
+    manifest.recordManifestEntry(
+      { targetPath: target, backupPath: `${target}.orig`, originalSha256: 'a'.repeat(64), patchedSha256: 'b'.repeat(64) },
+      { stateDir, lockStaleMs: 10000, lockTimeoutMs: 3000 }
+    );
+    assert.equal(Object.keys(manifest.loadBackupManifest({ stateDir }).entries).length, 1);
+    assert.equal(fs.existsSync(lockPath), false);
+
+    // Live lock (own pid, fresh) → times out with MANIFEST_LOCK_TIMEOUT, no silent write.
+    fs.writeFileSync(lockPath, JSON.stringify({ pid: process.pid, hostname: os.hostname(), created_at: new Date().toISOString() }));
+    const second = path.join(tmp, 'lock-target-2');
+    assert.throws(
+      () =>
+        manifest.recordManifestEntry(
+          { targetPath: second, backupPath: `${second}.orig`, originalSha256: 'a'.repeat(64), patchedSha256: 'b'.repeat(64) },
+          { stateDir, lockStaleMs: 10000, lockTimeoutMs: 200 }
+        ),
+      (err) => err.code === 'MANIFEST_LOCK_TIMEOUT'
+    );
+    assert.equal(Object.keys(manifest.loadBackupManifest({ stateDir }).entries).length, 1);
+    fs.unlinkSync(lockPath);
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }

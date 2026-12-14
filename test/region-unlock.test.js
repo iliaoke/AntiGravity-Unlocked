@@ -3140,3 +3140,44 @@ test('manifest: stale lock is reclaimed within timeout and live lock times out w
     fs.rmSync(tmp, { recursive: true, force: true });
   }
 });
+
+test('restore: corrupt manifest.json returns a structured MANIFEST_CORRUPT error and --json output stays JSON', () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ag-restore-corrupt-'));
+  try {
+    const stateDir = path.join(tmp, 'state');
+    const manifestPath = manifest.getManifestPath({ stateDir });
+    fs.mkdirSync(path.dirname(manifestPath), { recursive: true });
+    const corruptRaw = '{"version":1,"entries":{"broken":';
+    fs.writeFileSync(manifestPath, corruptRaw);
+
+    // Manager-level: a corrupt manifest is a recoverable error, never an uncaught throw.
+    let res;
+    assert.doesNotThrow(() => {
+      res = unlockManager.runBatchRestore({ stateDir });
+    });
+    assert.equal(res.ok, false);
+    assert.equal(res.code, 'MANIFEST_CORRUPT');
+    assert.equal(res.manifestPath, manifestPath);
+    assert.ok(res.error && res.error.length > 0);
+    assert.deepEqual(res.results, []);
+    assert.ok(res.quarantinePath && fs.existsSync(res.quarantinePath), res.quarantinePath);
+    assert.equal(fs.readFileSync(res.quarantinePath, 'utf8'), corruptRaw);
+
+    // CLI --json: stdout must remain a single JSON document (no stack trace / empty output).
+    fs.writeFileSync(manifestPath, corruptRaw);
+    const env = { ...process.env, AG_REGION_UNLOCK_STATE_DIR: stateDir, AG_NO_OPEN_BROWSER: '1' };
+    const r = spawnSync(process.execPath, [path.join(ROOT, 'unlock.js'), 'restore', '--json'], {
+      encoding: 'utf8',
+      env,
+    });
+    assert.equal(r.status, 1, r.stderr);
+    assert.equal(r.stderr.includes('ManifestCorruptError'), false, r.stderr);
+    const payload = JSON.parse(r.stdout);
+    assert.equal(payload.ok, false);
+    assert.equal(payload.code, 'MANIFEST_CORRUPT');
+    assert.ok(payload.error && payload.error.length > 0);
+    assert.ok(payload.quarantinePath && fs.existsSync(payload.quarantinePath), payload.quarantinePath);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});

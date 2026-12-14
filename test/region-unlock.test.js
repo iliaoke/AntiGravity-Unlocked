@@ -3181,3 +3181,55 @@ test('restore: corrupt manifest.json returns a structured MANIFEST_CORRUPT error
     fs.rmSync(tmp, { recursive: true, force: true });
   }
 });
+
+test('patch: corrupt manifest.json aborts before writing the binary, leaving no patched-unrecorded target', () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ag-patch-corrupt-'));
+  try {
+    const stateDir = path.join(tmp, 'state');
+    const backupDir = path.join(stateDir, 'backups');
+    const manifestPath = path.join(backupDir, 'manifest.json');
+    fs.mkdirSync(backupDir, { recursive: true });
+    const corruptRaw = '{"version":1,"entries":{"broken":';
+    fs.writeFileSync(manifestPath, corruptRaw);
+
+    const target = path.join(tmp, 'agy.exe');
+    const fx = buildPe64Fixture({ arch: 'x86-64' });
+    fs.writeFileSync(target, fx.buf);
+    const originalSha = sha256Buffer(fx.buf);
+
+    const env = {
+      ...process.env,
+      HOME: path.join(tmp, 'home'),
+      AG_REGION_UNLOCK_STATE_DIR: stateDir,
+      AG_NO_OPEN_BROWSER: '1',
+    };
+    const r = spawnSync(
+      process.execPath,
+      [path.join(ROOT, 'unlock.js'), 'patch', '--binary', target, '--json'],
+      { encoding: 'utf8', env }
+    );
+    assert.equal(r.status, 1, r.stderr);
+    assert.equal(r.stderr.includes('ManifestCorruptError'), false, r.stderr);
+
+    const payload = JSON.parse(r.stdout);
+    assert.equal(payload.ok, false);
+    assert.equal(payload.code, 'MANIFEST_CORRUPT');
+    assert.ok(payload.error && payload.error.length > 0);
+    const failed = payload.results.filter((x) => !x.ok);
+    assert.equal(failed.length, 1, JSON.stringify(payload.results));
+    assert.equal(failed[0].status, 'manifest_corrupt');
+    assert.equal(failed[0].code, 'MANIFEST_CORRUPT');
+
+    // The preflight must abort BEFORE createVerifiedBackup/atomicWriteCliBinary:
+    // the target stays byte-identical and never shows up as patched-but-unrecorded.
+    assert.equal(sha256Buffer(fs.readFileSync(target)), originalSha);
+    const backupFiles = fs.readdirSync(backupDir);
+    assert.equal(backupFiles.filter((f) => f.endsWith('.orig')).length, 0, backupFiles.join(','));
+    assert.equal(fs.existsSync(manifestPath), false);
+    const quarantined = backupFiles.filter((f) => f.includes('.corrupt.'));
+    assert.equal(quarantined.length, 1, backupFiles.join(','));
+    assert.equal(fs.readFileSync(path.join(backupDir, quarantined[0]), 'utf8'), corruptRaw);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});

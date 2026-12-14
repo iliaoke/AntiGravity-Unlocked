@@ -3236,3 +3236,92 @@ test('patch: corrupt manifest.json aborts before writing the binary, leaving no 
     fs.rmSync(tmp, { recursive: true, force: true });
   }
 });
+
+test('patch: live manifest lock times out before any write (target zero-change, no .orig, typed top-level code)', () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ag-patch-live-lock-'));
+  try {
+    const stateDir = path.join(tmp, 'state');
+    const backupDir = path.join(stateDir, 'backups');
+    fs.mkdirSync(backupDir, { recursive: true });
+    const lockPath = path.join(backupDir, 'manifest.json.lock');
+    // Live lock: fresh mtime + an alive owner pid (this process) → never stale.
+    fs.writeFileSync(
+      lockPath,
+      JSON.stringify({ pid: process.pid, hostname: os.hostname(), created_at: new Date().toISOString() })
+    );
+
+    const target = path.join(tmp, 'agy.exe');
+    const fx = buildPe64Fixture({ arch: 'x86-64' });
+    fs.writeFileSync(target, fx.buf);
+    const originalSha = sha256Buffer(fx.buf);
+
+    let res;
+    assert.doesNotThrow(() => {
+      res = unlockManager.runBatchPatch({
+        binaries: [target],
+        stateDir,
+        platform: 'linux',
+        lockStaleMs: 10000,
+        lockTimeoutMs: 300,
+      });
+    });
+    assert.equal(res.ok, false);
+    assert.equal(res.code, 'MANIFEST_LOCK_TIMEOUT');
+    assert.ok(res.error && res.error.length > 0);
+
+    const failed = res.results.filter((x) => !x.ok);
+    assert.equal(failed.length, 1, JSON.stringify(res.results));
+    assert.equal(failed[0].status, 'manifest_lock_timeout');
+    assert.equal(failed[0].code, 'MANIFEST_LOCK_TIMEOUT');
+
+    // The lock must be taken BEFORE createVerifiedBackup / atomicWriteCliBinary:
+    // a live lock timeout leaves the target byte-identical with no .orig backup.
+    assert.equal(sha256Buffer(fs.readFileSync(target)), originalSha);
+    assert.equal(fs.readdirSync(backupDir).filter((f) => f.endsWith('.orig')).length, 0);
+    assert.equal(fs.existsSync(path.join(backupDir, 'manifest.json')), false);
+    fs.unlinkSync(lockPath);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('restore: corrupt manifest with --include-desktop --json stays ok:false and exits 1', () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ag-restore-desktop-corrupt-'));
+  try {
+    const stateDir = path.join(tmp, 'state');
+    const manifestPath = manifest.getManifestPath({ stateDir });
+    fs.mkdirSync(path.dirname(manifestPath), { recursive: true });
+    const corruptRaw = '{"version":1,"entries":{"broken":';
+    fs.writeFileSync(manifestPath, corruptRaw);
+
+    const r = spawnSync(
+      process.execPath,
+      [
+        path.join(ROOT, 'unlock.js'),
+        'restore',
+        '--include-desktop',
+        '--app',
+        path.join(tmp, 'nonexistent-desktop-copy'),
+        '--json',
+      ],
+      {
+        encoding: 'utf8',
+        env: {
+          ...process.env,
+          AG_REGION_UNLOCK_STATE_DIR: stateDir,
+          AG_LANG: 'en_US',
+          AG_NO_OPEN_BROWSER: '1',
+        },
+      }
+    );
+    assert.equal(r.status, 1, r.stdout + r.stderr);
+    const payload = JSON.parse(r.stdout);
+    assert.equal(payload.ok, false);
+    assert.equal(payload.code, 'MANIFEST_CORRUPT');
+    assert.equal(payload.corrupt, true);
+    assert.ok(payload.error && payload.error.length > 0);
+    assert.equal(payload.desktopCleanup.ok, true);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});

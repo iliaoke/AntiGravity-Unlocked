@@ -3157,6 +3157,7 @@ test('restore: corrupt manifest.json returns a structured MANIFEST_CORRUPT error
     });
     assert.equal(res.ok, false);
     assert.equal(res.code, 'MANIFEST_CORRUPT');
+    assert.equal(res.corrupt, true);
     assert.equal(res.manifestPath, manifestPath);
     assert.ok(res.error && res.error.length > 0);
     assert.deepEqual(res.results, []);
@@ -3175,6 +3176,7 @@ test('restore: corrupt manifest.json returns a structured MANIFEST_CORRUPT error
     const payload = JSON.parse(r.stdout);
     assert.equal(payload.ok, false);
     assert.equal(payload.code, 'MANIFEST_CORRUPT');
+    assert.equal(payload.corrupt, true);
     assert.ok(payload.error && payload.error.length > 0);
     assert.ok(payload.quarantinePath && fs.existsSync(payload.quarantinePath), payload.quarantinePath);
   } finally {
@@ -3214,6 +3216,7 @@ test('patch: corrupt manifest.json aborts before writing the binary, leaving no 
     const payload = JSON.parse(r.stdout);
     assert.equal(payload.ok, false);
     assert.equal(payload.code, 'MANIFEST_CORRUPT');
+    assert.equal(payload.corrupt, true);
     assert.ok(payload.error && payload.error.length > 0);
     const failed = payload.results.filter((x) => !x.ok);
     assert.equal(failed.length, 1, JSON.stringify(payload.results));

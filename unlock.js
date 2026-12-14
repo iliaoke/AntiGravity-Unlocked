@@ -475,6 +475,7 @@ function runRestoreCli(argv) {
     res = {
       ok: false,
       code: (err && err.code) || 'RESTORE_FAILED',
+      ...(err && err.code === 'MANIFEST_CORRUPT' ? { corrupt: true } : {}),
       error: (err && err.message) || String(err),
       manifestPath: manifest.getManifestPath(opts),
       ...(err && err.quarantinePath ? { quarantinePath: err.quarantinePath } : {}),

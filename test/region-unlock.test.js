@@ -3352,3 +3352,64 @@ test('patch: multiple in-place targets record every entry under the per-target m
     fs.rmSync(tmp, { recursive: true, force: true });
   }
 });
+
+test('issue #13: collectScheduleWatchPaths reads array returned by discoverTargets for Linux .path and macOS WatchPaths', () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ag-issue-13-watch-'));
+  try {
+    const localBin = path.join(tmp, '.local', 'bin');
+    fs.mkdirSync(localBin, { recursive: true });
+
+    // Linux / WSL2: only ~/.local/bin/agy.real exists (no ~/.gemini/bin or .antigravity-server/bin)
+    const elfTarget = path.join(localBin, 'agy.real');
+    fs.writeFileSync(elfTarget, buildElf64X64PieFixture().buf);
+    fs.chmodSync(elfTarget, 0o755);
+
+    const linuxPaths = unlockManager.collectScheduleWatchPaths({ platform: 'linux', homeDir: tmp });
+    assert.ok(linuxPaths.includes(localBin), `expected ${localBin} in ${JSON.stringify(linuxPaths)}`);
+
+    const xdgConfigHome = path.join(tmp, 'xdg-config');
+    const xdgStateHome = path.join(tmp, 'xdg-state');
+    const linInstall = unlockManager.installLinuxTimer({
+      homeDir: tmp,
+      xdgConfigHome,
+      xdgStateHome,
+      spawnSync: () => ({ status: 0, stdout: '', stderr: '' }),
+    });
+    assert.equal(linInstall.ok, true);
+    assert.equal(linInstall.triggerMode, 'path');
+    assert.ok(linInstall.watchPaths.includes(localBin), JSON.stringify(linInstall.watchPaths));
+    assert.ok(fs.readFileSync(linInstall.pathUnitPath, 'utf8').includes(`PathChanged=${localBin}`));
+    unlockManager.uninstallLinuxTimer({
+      homeDir: tmp,
+      xdgConfigHome,
+      xdgStateHome,
+      spawnSync: () => ({ status: 0, stdout: '', stderr: '' }),
+    });
+
+    // macOS: only ~/.local/bin/agy exists (no ~/.gemini/bin)
+    fs.unlinkSync(elfTarget);
+    const machoTarget = path.join(localBin, 'agy');
+    fs.writeFileSync(machoTarget, buildMachOArm64Fixture().buf);
+    fs.chmodSync(machoTarget, 0o755);
+
+    const macPaths = unlockManager.collectScheduleWatchPaths({ platform: 'darwin', homeDir: tmp });
+    assert.ok(macPaths.includes(localBin), `expected ${localBin} in ${JSON.stringify(macPaths)}`);
+
+    const macInstall = unlockManager.installMacLaunchAgent({
+      platform: 'darwin',
+      homeDir: tmp,
+      spawnSync: () => ({ status: 0, stdout: '', stderr: '' }),
+    });
+    assert.equal(macInstall.ok, true);
+    assert.equal(macInstall.triggerMode, 'watch-paths');
+    assert.ok(macInstall.watchPaths.includes(localBin), JSON.stringify(macInstall.watchPaths));
+    assert.ok(fs.readFileSync(macInstall.plistPath, 'utf8').includes(`<string>${localBin}</string>`));
+    unlockManager.uninstallMacLaunchAgent({
+      platform: 'darwin',
+      homeDir: tmp,
+      spawnSync: () => ({ status: 0, stdout: '', stderr: '' }),
+    });
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});

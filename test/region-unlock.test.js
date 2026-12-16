@@ -1737,6 +1737,9 @@ test('audit fixes: status --strict default branch, idempotent double restore + m
     const mockMacSpawn = (cmd, args) => {
       if (cmd === 'codesign') {
         signCalls.push(args);
+        if (args.includes('--sign') && args.includes(macLs)) {
+          fs.appendFileSync(macLs, Buffer.from('MOCK_SIGN'));
+        }
         return { status: 0, stdout: '', stderr: '' };
       }
       return { status: 0, stdout: '', stderr: '' };
@@ -1760,6 +1763,124 @@ test('audit fixes: status --strict default branch, idempotent double restore + m
     assert.equal(macRestore.ok, true);
     assert.equal(macRestore.results[0].signed, true);
     assert.ok(signCalls.some((a) => a.includes('--sign') && a.includes(macApp)), 'enclosing .app re-signed after restore');
+
+    const origMacSha = sha256Buffer(fxMacho.buf);
+    const macEntries = manifest.loadBackupManifest({ stateDir: macState }).entries;
+    const macEntryKey = Object.keys(macEntries)[0];
+    const macEntryAfterRestore = macEntries[macEntryKey];
+    const signedRestoredSha = sha256Buffer(fs.readFileSync(macLs));
+    assert.notEqual(signedRestoredSha, origMacSha, 'mock codesign must alter target bytes to reproduce the bug');
+    assert.equal(macEntryAfterRestore.original_sha256, origMacSha, 'original_sha256 must stay equal to .orig backup hash');
+    assert.equal(macEntryAfterRestore.restored_sha256, signedRestoredSha, 'restored_sha256 must record re-signed disk hash');
+
+    signCalls.length = 0;
+    const macRestoreAgain = unlockManager.runBatchRestore({
+      platform: 'darwin',
+      binaries: [macApp],
+      stateDir: macState,
+      spawnSync: mockMacSpawn,
+    });
+    assert.equal(macRestoreAgain.ok, true, macRestoreAgain.error || JSON.stringify(macRestoreAgain.results));
+    assert.equal(macRestoreAgain.results[0].changed, false);
+    assert.equal(macRestoreAgain.results[0].alreadyRestored, true);
+    assert.equal(signCalls.length, 0, 'already-restored target must not be re-signed');
+
+    const macRestoreForce = unlockManager.runBatchRestore({
+      platform: 'darwin',
+      binaries: [macApp],
+      stateDir: macState,
+      spawnSync: mockMacSpawn,
+      force: true,
+    });
+    assert.equal(macRestoreForce.ok, true, macRestoreForce.error || JSON.stringify(macRestoreForce.results));
+    assert.equal(macRestoreForce.results[0].changed, true);
+    assert.equal(macRestoreForce.results[0].signed, true);
+    const macEntryAfterForce = manifest.loadBackupManifest({ stateDir: macState }).entries[macEntryKey];
+    assert.equal(macEntryAfterForce.original_sha256, origMacSha, '--force must not overwrite original_sha256 either');
+
+    // 3b. Legacy corrupted manifest (original_sha256 overwritten by old bug) self-heals only with content-addressed backup proof
+    const legacyDir = path.join(tmp, 'LegacyRestore.app');
+    const legacyLs = path.join(legacyDir, 'Contents', 'Resources', 'bin', 'language_server');
+    fs.mkdirSync(path.dirname(legacyLs), { recursive: true });
+    fs.mkdirSync(path.join(legacyDir, 'Contents', 'MacOS'), { recursive: true });
+    fs.writeFileSync(path.join(legacyDir, 'Contents', 'MacOS', 'Antigravity'), 'main', { mode: 0o755 });
+    fs.writeFileSync(legacyLs, fxMacho.buf, { mode: 0o755 });
+    const legacyOrigSha = origMacSha;
+    const legacyRestoredBytes = Buffer.concat([fxMacho.buf, Buffer.from('LEGACY_SIGNED')]);
+    fs.writeFileSync(legacyLs, legacyRestoredBytes, { mode: 0o755 });
+    const legacyState = path.join(tmp, 'legacy-restore-state');
+    const legacyBackupDir = path.join(legacyState, 'backups');
+    fs.mkdirSync(legacyBackupDir, { recursive: true });
+    const legacyBackupPath = path.join(legacyBackupDir, `language_server.${legacyOrigSha.slice(0, 12)}.orig`);
+    fs.writeFileSync(legacyBackupPath, fxMacho.buf);
+    const legacyOverwrittenSha = sha256Buffer(legacyRestoredBytes);
+    const legacyKey = manifest.normalizeManifestKey(legacyLs, 'darwin');
+    manifest.saveBackupManifest(
+      {
+        version: 1,
+        entries: {
+          [legacyKey]: {
+            target_path: legacyLs,
+            backup: legacyBackupPath,
+            original_sha256: legacyOverwrittenSha,
+            patched_sha256: 'f'.repeat(64),
+            patched_at: new Date().toISOString(),
+            format: 'Mach-O',
+            arch: 'ARM64',
+            fn_name: null,
+            restored_at: new Date().toISOString(),
+          },
+        },
+      },
+      { stateDir: legacyState }
+    );
+    const legacyRestore = unlockManager.runBatchRestore({
+      platform: 'darwin',
+      binaries: [legacyDir],
+      stateDir: legacyState,
+      spawnSync: mockMacSpawn,
+      skipCodesign: true,
+    });
+    assert.equal(legacyRestore.ok, true, legacyRestore.error || JSON.stringify(legacyRestore.results));
+    assert.equal(legacyRestore.results[0].changed, false);
+    assert.equal(legacyRestore.results[0].alreadyRestored, true);
+    const legacyEntryAfter = manifest.loadBackupManifest({ stateDir: legacyState }).entries[legacyKey];
+    assert.equal(legacyEntryAfter.original_sha256, legacyOrigSha);
+    assert.equal(legacyEntryAfter.restored_sha256, legacyOverwrittenSha);
+
+    // 3c. Mismatched backup without content-addressed filename proof stays fail-closed
+    const tamperedState = path.join(tmp, 'tampered-restore-state');
+    const tamperedBackupDir = path.join(tamperedState, 'backups');
+    fs.mkdirSync(tamperedBackupDir, { recursive: true });
+    const tamperedBackupPath = path.join(tamperedBackupDir, 'language_server.orig');
+    fs.writeFileSync(tamperedBackupPath, fxMacho.buf);
+    manifest.saveBackupManifest(
+      {
+        version: 1,
+        entries: {
+          [legacyKey]: {
+            target_path: legacyLs,
+            backup: tamperedBackupPath,
+            original_sha256: legacyOverwrittenSha,
+            patched_sha256: 'f'.repeat(64),
+            patched_at: new Date().toISOString(),
+            format: 'Mach-O',
+            arch: 'ARM64',
+            fn_name: null,
+          },
+        },
+      },
+      { stateDir: tamperedState }
+    );
+    const tamperedRestore = unlockManager.runBatchRestore({
+      platform: 'darwin',
+      binaries: [legacyDir],
+      stateDir: tamperedState,
+      spawnSync: mockMacSpawn,
+      skipCodesign: true,
+    });
+    assert.equal(tamperedRestore.ok, false);
+    assert.ok(/SHA-256/.test(tamperedRestore.results[0].error));
 
     // 4. Atomic codesign failure rollback: failing codesign must leave target binary completely unmodified on disk
     const cliMacPath = path.join(tmp, 'agy_mac');

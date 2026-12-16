@@ -1737,6 +1737,10 @@ test('audit fixes: status --strict default branch, idempotent double restore + m
     const mockMacSpawn = (cmd, args) => {
       if (cmd === 'codesign') {
         signCalls.push(args);
+        if (args.includes('--sign') && args[args.length - 1] === macLs) {
+          const signedBytes = Buffer.concat([fs.readFileSync(macLs), Buffer.from('mock-codesign-signature', 'ascii')]);
+          fs.writeFileSync(macLs, signedBytes, { mode: 0o755 });
+        }
         return { status: 0, stdout: '', stderr: '' };
       }
       return { status: 0, stdout: '', stderr: '' };
@@ -1760,6 +1764,37 @@ test('audit fixes: status --strict default branch, idempotent double restore + m
     assert.equal(macRestore.ok, true);
     assert.equal(macRestore.results[0].signed, true);
     assert.ok(signCalls.some((a) => a.includes('--sign') && a.includes(macApp)), 'enclosing .app re-signed after restore');
+    const macManifestPath = manifest.getManifestPath({ stateDir: macState });
+    const macManifestKey = manifest.normalizeManifestKey(fs.realpathSync(macLs), 'darwin');
+    const macEntryAfterFirstRestore = JSON.parse(fs.readFileSync(macManifestPath, 'utf8')).entries[macManifestKey];
+    assert.equal(macEntryAfterFirstRestore.original_sha256, sha256Buffer(fxMacho.buf));
+    assert.equal(macEntryAfterFirstRestore.restored_sha256, sha256Buffer(fs.readFileSync(macLs)));
+
+    signCalls.length = 0;
+    const macRestoreAgain = unlockManager.runBatchRestore({
+      platform: 'darwin',
+      binaries: [macApp],
+      stateDir: macState,
+      spawnSync: mockMacSpawn,
+    });
+    assert.equal(macRestoreAgain.ok, true, JSON.stringify(macRestoreAgain));
+    assert.equal(macRestoreAgain.results[0].changed, false);
+    assert.equal(macRestoreAgain.results[0].alreadyRestored, true);
+    assert.equal(signCalls.length, 0, 'already restored signed bundle must not be re-signed');
+
+    const macRestoreForced = unlockManager.runBatchRestore({
+      platform: 'darwin',
+      binaries: [macApp],
+      stateDir: macState,
+      force: true,
+      spawnSync: mockMacSpawn,
+    });
+    assert.equal(macRestoreForced.ok, true, JSON.stringify(macRestoreForced));
+    assert.equal(macRestoreForced.results[0].signed, true);
+
+    const macEntryAfterForce = JSON.parse(fs.readFileSync(macManifestPath, 'utf8')).entries[macManifestKey];
+    assert.equal(macEntryAfterForce.original_sha256, sha256Buffer(fxMacho.buf));
+    assert.equal(macEntryAfterForce.restored_sha256, sha256Buffer(fs.readFileSync(macLs)));
 
     // 4. Atomic codesign failure rollback: failing codesign must leave target binary completely unmodified on disk
     const cliMacPath = path.join(tmp, 'agy_mac');

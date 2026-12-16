@@ -1734,12 +1734,25 @@ test('audit fixes: status --strict default branch, idempotent double restore + m
     fs.writeFileSync(macLs, fxMacho.buf, { mode: 0o755 });
 
     const signCalls = [];
+    let macSignSeq = 0;
     const mockMacSpawn = (cmd, args) => {
       if (cmd === 'codesign') {
         signCalls.push(args);
+        if (args.includes('--sign') && args[args.length - 1] === macLs) {
+          macSignSeq += 1;
+          const cur = fs.readFileSync(macLs);
+          fs.writeFileSync(macLs, Buffer.concat([cur, Buffer.from(`SIGN-${macSignSeq}\0`, 'ascii')]));
+        }
         return { status: 0, stdout: '', stderr: '' };
       }
       return { status: 0, stdout: '', stderr: '' };
+    };
+    const originalMacSha = sha256Buffer(fxMacho.buf);
+    const readMacEntry = () => {
+      const loaded = manifest.loadBackupManifest({ stateDir: macState });
+      const entries = Object.values(loaded.entries);
+      assert.equal(entries.length, 1);
+      return entries[0];
     };
     const macState = path.join(tmp, 'mac-restore-state');
     const macPatch = unlockManager.runBatchPatch({
@@ -1749,6 +1762,7 @@ test('audit fixes: status --strict default branch, idempotent double restore + m
       spawnSync: mockMacSpawn,
     });
     assert.equal(macPatch.ok, true);
+    assert.equal(readMacEntry().original_sha256, originalMacSha);
     signCalls.length = 0;
 
     const macRestore = unlockManager.runBatchRestore({
@@ -1760,6 +1774,39 @@ test('audit fixes: status --strict default branch, idempotent double restore + m
     assert.equal(macRestore.ok, true);
     assert.equal(macRestore.results[0].signed, true);
     assert.ok(signCalls.some((a) => a.includes('--sign') && a.includes(macApp)), 'enclosing .app re-signed after restore');
+
+    const restoredMacSha = sha256Buffer(fs.readFileSync(macLs));
+    assert.notEqual(restoredMacSha, originalMacSha, 'mock codesign must modify restored bytes');
+    let macEntry = readMacEntry();
+    assert.equal(macEntry.original_sha256, originalMacSha, 'original_sha256 must stay bound to .orig backup');
+    assert.equal(macEntry.restored_sha256, restoredMacSha, 'restored_sha256 must record re-signed disk hash');
+
+    const macRestoreAgain = unlockManager.runBatchRestore({
+      platform: 'darwin',
+      binaries: [macApp],
+      stateDir: macState,
+      spawnSync: mockMacSpawn,
+    });
+    assert.equal(macRestoreAgain.ok, true, macRestoreAgain.error);
+    assert.equal(macRestoreAgain.results[0].ok, true);
+    assert.equal(macRestoreAgain.results[0].changed, false);
+    assert.equal(macRestoreAgain.results[0].alreadyRestored, true);
+    assert.equal(readMacEntry().original_sha256, originalMacSha);
+
+    const macRestoreForce = unlockManager.runBatchRestore({
+      platform: 'darwin',
+      binaries: [macApp],
+      stateDir: macState,
+      spawnSync: mockMacSpawn,
+      force: true,
+    });
+    assert.equal(macRestoreForce.ok, true, macRestoreForce.error);
+    assert.equal(macRestoreForce.results[0].ok, true);
+    assert.equal(macRestoreForce.results[0].changed, true);
+    assert.equal(macRestoreForce.results[0].signed, true);
+    macEntry = readMacEntry();
+    assert.equal(macEntry.original_sha256, originalMacSha);
+    assert.equal(macEntry.restored_sha256, sha256Buffer(fs.readFileSync(macLs)));
 
     // 4. Atomic codesign failure rollback: failing codesign must leave target binary completely unmodified on disk
     const cliMacPath = path.join(tmp, 'agy_mac');

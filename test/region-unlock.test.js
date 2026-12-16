@@ -3413,3 +3413,89 @@ test('issue #13: collectScheduleWatchPaths reads array returned by discoverTarge
     fs.rmSync(tmp, { recursive: true, force: true });
   }
 });
+
+test('issue #30: macOS .app restore re-sign preserves original_sha256 and keeps repeated restore idempotent', () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ag-issue30-'));
+  try {
+    const fxMacho = buildMachOArm64Fixture();
+    const macApp = path.join(tmp, 'ClonedRestore.app');
+    const macLs = path.join(macApp, 'Contents', 'Resources', 'bin', 'language_server');
+    fs.mkdirSync(path.dirname(macLs), { recursive: true });
+    fs.mkdirSync(path.join(macApp, 'Contents', 'MacOS'), { recursive: true });
+    fs.writeFileSync(path.join(macApp, 'Contents', 'MacOS', 'Antigravity'), 'main', { mode: 0o755 });
+    fs.writeFileSync(macLs, fxMacho.buf, { mode: 0o755 });
+
+    const signCalls = [];
+    const mockMacSpawn = (cmd, args) => {
+      if (cmd === 'codesign') {
+        signCalls.push(args);
+        if (args.includes('--identifier')) {
+          const signedPath = args[args.length - 1];
+          fs.appendFileSync(signedPath, Buffer.from('RESIGNED'));
+        }
+        return { status: 0, stdout: '', stderr: '' };
+      }
+      return { status: 0, stdout: '', stderr: '' };
+    };
+    const stateDir = path.join(tmp, 'mac-state');
+    const patch = unlockManager.runBatchPatch({
+      platform: 'darwin',
+      binaries: [macApp],
+      stateDir,
+      spawnSync: mockMacSpawn,
+    });
+    assert.equal(patch.ok, true);
+    const manifestKey = manifest.normalizeManifestKey(macLs, 'darwin');
+    const loadEntry = () => manifest.loadBackupManifest({ stateDir }).entries[manifestKey];
+    assert.equal(loadEntry().original_sha256, sha256Buffer(fxMacho.buf));
+
+    signCalls.length = 0;
+    const firstRestore = unlockManager.runBatchRestore({
+      platform: 'darwin',
+      binaries: [macApp],
+      stateDir,
+      spawnSync: mockMacSpawn,
+    });
+    assert.equal(firstRestore.ok, true);
+    assert.equal(firstRestore.results[0].signed, true);
+    assert.equal(loadEntry().original_sha256, sha256Buffer(fxMacho.buf), 'original_sha256 must remain bound to the .orig backup');
+    assert.equal(loadEntry().restored_sha256, sha256Buffer(fs.readFileSync(macLs)));
+    assert.notEqual(loadEntry().restored_sha256, loadEntry().original_sha256);
+
+    const callsAfterFirstRestore = signCalls.length;
+    const secondRestore = unlockManager.runBatchRestore({
+      platform: 'darwin',
+      binaries: [macApp],
+      stateDir,
+      spawnSync: mockMacSpawn,
+    });
+    assert.equal(secondRestore.ok, true);
+    assert.equal(secondRestore.results[0].changed, false);
+    assert.equal(secondRestore.results[0].alreadyRestored, true);
+    assert.equal(signCalls.length, callsAfterFirstRestore, 'idempotent restore must not re-sign again');
+
+    const forcedRestore = unlockManager.runBatchRestore({
+      platform: 'darwin',
+      binaries: [macApp],
+      stateDir,
+      force: true,
+      spawnSync: mockMacSpawn,
+    });
+    assert.equal(forcedRestore.ok, true);
+    assert.equal(forcedRestore.results[0].changed, true);
+    assert.equal(loadEntry().original_sha256, sha256Buffer(fxMacho.buf), 'forced restore must not overwrite original_sha256');
+    assert.equal(loadEntry().restored_sha256, sha256Buffer(fs.readFileSync(macLs)));
+
+    fs.appendFileSync(macLs, Buffer.from('TAMPERED'));
+    const tamperedRestore = unlockManager.runBatchRestore({
+      platform: 'darwin',
+      binaries: [macApp],
+      stateDir,
+      spawnSync: mockMacSpawn,
+    });
+    assert.equal(tamperedRestore.ok, false);
+    assert.match(tamperedRestore.results[0].error, /modified|改动/);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});

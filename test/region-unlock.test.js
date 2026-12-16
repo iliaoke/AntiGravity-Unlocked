@@ -1737,6 +1737,9 @@ test('audit fixes: status --strict default branch, idempotent double restore + m
     const mockMacSpawn = (cmd, args) => {
       if (cmd === 'codesign') {
         signCalls.push(args);
+        if (args.includes('--sign') && args[args.length - 1] === macLs && fs.existsSync(macLs)) {
+          fs.appendFileSync(macLs, Buffer.from('macos-codesign-seal'));
+        }
         return { status: 0, stdout: '', stderr: '' };
       }
       return { status: 0, stdout: '', stderr: '' };
@@ -1760,6 +1763,70 @@ test('audit fixes: status --strict default branch, idempotent double restore + m
     assert.equal(macRestore.ok, true);
     assert.equal(macRestore.results[0].signed, true);
     assert.ok(signCalls.some((a) => a.includes('--sign') && a.includes(macApp)), 'enclosing .app re-signed after restore');
+
+    const macManifestPath = path.join(macState, 'backups', 'manifest.json');
+    const macManifestAfterFirst = JSON.parse(fs.readFileSync(macManifestPath, 'utf8'));
+    const macEntryAfterFirst = Object.values(macManifestAfterFirst.entries)[0];
+    const originalFixtureSha = sha256Buffer(fxMacho.buf);
+    const signedDiskSha = sha256Buffer(fs.readFileSync(macLs));
+    assert.notEqual(signedDiskSha, originalFixtureSha);
+    assert.equal(macEntryAfterFirst.original_sha256, originalFixtureSha, 'original_sha256 must stay pinned to the .orig backup hash');
+    assert.equal(macEntryAfterFirst.restored_sha256, signedDiskSha, 'restored_sha256 records the re-signed disk hash');
+
+    signCalls.length = 0;
+    const macRestoreSecond = unlockManager.runBatchRestore({
+      platform: 'darwin',
+      binaries: [macApp],
+      stateDir: macState,
+      spawnSync: mockMacSpawn,
+    });
+    assert.equal(macRestoreSecond.ok, true);
+    assert.equal(macRestoreSecond.results[0].changed, false);
+    assert.equal(macRestoreSecond.results[0].alreadyRestored, true);
+    assert.equal(signCalls.length, 0, 'already-restored .app must not be re-signed');
+
+    const macRestoreForce = unlockManager.runBatchRestore({
+      platform: 'darwin',
+      binaries: [macApp],
+      stateDir: macState,
+      spawnSync: mockMacSpawn,
+      force: true,
+    });
+    assert.equal(macRestoreForce.ok, true);
+    assert.equal(macRestoreForce.results[0].changed, true);
+    assert.equal(macRestoreForce.results[0].signed, true);
+
+    const macManifestAfterForce = JSON.parse(fs.readFileSync(macManifestPath, 'utf8'));
+    const macEntryAfterForce = Object.values(macManifestAfterForce.entries)[0];
+    assert.equal(macEntryAfterForce.original_sha256, originalFixtureSha);
+    const legacyDiskSha = sha256Buffer(fs.readFileSync(macLs));
+    macEntryAfterForce.original_sha256 = legacyDiskSha;
+    delete macEntryAfterForce.restored_sha256;
+    fs.writeFileSync(macManifestPath, JSON.stringify(macManifestAfterForce, null, 2) + '\n');
+
+    const macRestoreLegacy = unlockManager.runBatchRestore({
+      platform: 'darwin',
+      binaries: [macApp],
+      stateDir: macState,
+      spawnSync: mockMacSpawn,
+    });
+    assert.equal(macRestoreLegacy.ok, true);
+    assert.equal(macRestoreLegacy.results[0].changed, false);
+    assert.equal(macRestoreLegacy.results[0].alreadyRestored, true);
+    const macManifestHealed = JSON.parse(fs.readFileSync(macManifestPath, 'utf8'));
+    const macEntryHealed = Object.values(macManifestHealed.entries)[0];
+    assert.equal(macEntryHealed.original_sha256, originalFixtureSha, 'legacy manifest original_sha256 is self-healed');
+    assert.equal(macEntryHealed.restored_sha256, legacyDiskSha, 'legacy manifest restored_sha256 is repopulated');
+
+    fs.appendFileSync(macEntryHealed.backup, Buffer.from('corrupted'));
+    const macRestoreCorruptBackup = unlockManager.runBatchRestore({
+      platform: 'darwin',
+      binaries: [macApp],
+      stateDir: macState,
+      spawnSync: mockMacSpawn,
+    });
+    assert.equal(macRestoreCorruptBackup.ok, false);
+    assert.match(macRestoreCorruptBackup.results[0].error, /SHA-256/);
 
     // 4. Atomic codesign failure rollback: failing codesign must leave target binary completely unmodified on disk
     const cliMacPath = path.join(tmp, 'agy_mac');

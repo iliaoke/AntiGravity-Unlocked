@@ -1737,6 +1737,14 @@ test('audit fixes: status --strict default branch, idempotent double restore + m
     const mockMacSpawn = (cmd, args) => {
       if (cmd === 'codesign') {
         signCalls.push(args);
+        if (args.includes('--sign')) {
+          const signTarget = args[args.length - 1];
+          try {
+            if (fs.statSync(signTarget).isFile()) {
+              fs.appendFileSync(signTarget, Buffer.from('MOCK_SIGNATURE'));
+            }
+          } catch {}
+        }
         return { status: 0, stdout: '', stderr: '' };
       }
       return { status: 0, stdout: '', stderr: '' };
@@ -1757,9 +1765,65 @@ test('audit fixes: status --strict default branch, idempotent double restore + m
       stateDir: macState,
       spawnSync: mockMacSpawn,
     });
-    assert.equal(macRestore.ok, true);
+    assert.equal(macRestore.ok, true, JSON.stringify(macRestore));
     assert.equal(macRestore.results[0].signed, true);
     assert.ok(signCalls.some((a) => a.includes('--sign') && a.includes(macApp)), 'enclosing .app re-signed after restore');
+
+    const macManifestPath = manifest.getManifestPath({ stateDir: macState });
+    const readMacManifest = () => JSON.parse(fs.readFileSync(macManifestPath, 'utf8'));
+    const macEntryKey = Object.keys(readMacManifest().entries)[0];
+    const originalBackupSha = sha256Buffer(fxMacho.buf);
+    const afterFirstRestore = readMacManifest().entries[macEntryKey];
+    assert.equal(afterFirstRestore.original_sha256, originalBackupSha, 'original_sha256 must stay the .orig backup hash');
+    assert.notEqual(afterFirstRestore.restored_sha256, originalBackupSha, 'restored_sha256 must record re-signed disk bytes');
+    assert.equal(afterFirstRestore.restored_sha256, sha256Buffer(fs.readFileSync(macLs)));
+
+    signCalls.length = 0;
+    const macRestore2 = unlockManager.runBatchRestore({
+      platform: 'darwin',
+      binaries: [macApp],
+      stateDir: macState,
+      spawnSync: mockMacSpawn,
+    });
+    assert.equal(macRestore2.ok, true, JSON.stringify(macRestore2));
+    assert.equal(macRestore2.results[0].changed, false);
+    assert.equal(macRestore2.results[0].alreadyRestored, true);
+    assert.equal(signCalls.length, 0, 'second restore must not re-run codesign');
+
+    signCalls.length = 0;
+    const macRestoreForce = unlockManager.runBatchRestore({
+      platform: 'darwin',
+      binaries: [macApp],
+      stateDir: macState,
+      spawnSync: mockMacSpawn,
+      force: true,
+    });
+    assert.equal(macRestoreForce.ok, true, JSON.stringify(macRestoreForce));
+    assert.equal(macRestoreForce.results[0].changed, true);
+    assert.equal(macRestoreForce.results[0].signed, true);
+    assert.ok(signCalls.some((a) => a.includes('--sign') && a.includes(macLs)), 'forced restore re-signs language_server');
+    assert.equal(readMacManifest().entries[macEntryKey].original_sha256, originalBackupSha);
+
+    const signedDiskSha = sha256Buffer(fs.readFileSync(macLs));
+    const damagedManifest = readMacManifest();
+    damagedManifest.entries[macEntryKey].original_sha256 = signedDiskSha;
+    delete damagedManifest.entries[macEntryKey].restored_sha256;
+    fs.writeFileSync(macManifestPath, JSON.stringify(damagedManifest, null, 2) + '\n');
+
+    signCalls.length = 0;
+    const macRestoreRepaired = unlockManager.runBatchRestore({
+      platform: 'darwin',
+      binaries: [macApp],
+      stateDir: macState,
+      spawnSync: mockMacSpawn,
+    });
+    assert.equal(macRestoreRepaired.ok, true, JSON.stringify(macRestoreRepaired));
+    assert.equal(macRestoreRepaired.results[0].alreadyRestored, true);
+    assert.equal(macRestoreRepaired.results[0].repairedLegacyManifest, true);
+    assert.equal(signCalls.length, 0);
+    const repairedEntry = readMacManifest().entries[macEntryKey];
+    assert.equal(repairedEntry.original_sha256, originalBackupSha);
+    assert.equal(repairedEntry.restored_sha256, signedDiskSha);
 
     // 4. Atomic codesign failure rollback: failing codesign must leave target binary completely unmodified on disk
     const cliMacPath = path.join(tmp, 'agy_mac');

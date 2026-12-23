@@ -3413,3 +3413,121 @@ test('issue #13: collectScheduleWatchPaths reads array returned by discoverTarge
     fs.rmSync(tmp, { recursive: true, force: true });
   }
 });
+
+test('issue #62: macOS .app restore re-sign keeps original_sha256 == backup hash and stays idempotent across restore/restore/--force', () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ag-issue62-'));
+  try {
+    const fixture = buildMachOArm64Fixture();
+    const fixtureSha = sha256Buffer(fixture.buf);
+    const appDir = path.join(tmp, 'ClonedRestore.app');
+    const lsPath = path.join(appDir, 'Contents', 'Resources', 'bin', 'language_server');
+    fs.mkdirSync(path.dirname(lsPath), { recursive: true });
+    fs.mkdirSync(path.join(appDir, 'Contents', 'MacOS'), { recursive: true });
+    fs.writeFileSync(path.join(appDir, 'Contents', 'MacOS', 'Antigravity'), 'main', { mode: 0o755 });
+    fs.writeFileSync(lsPath, fixture.buf, { mode: 0o755 });
+
+    // A *non-vacuous* codesign mock: `codesign --sign` really rewrites the Mach-O bytes on
+    // disk (last byte +7), exactly like real re-signing changes the bundle seal hashes.
+    let signCount = 0;
+    const mockSpawn = (cmd, args) => {
+      if (cmd !== 'codesign') return { status: 0, stdout: '', stderr: '' };
+      const argv = Array.isArray(args) ? args : [];
+      if (argv.includes('-dv')) return { status: 0, stdout: 'Identifier=com.google.agy\n', stderr: '' };
+      if (argv.includes('-d') && argv.includes('--entitlements')) {
+        return {
+          status: 0,
+          stdout:
+            '<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd"><plist version="1.0"><dict><key>com.apple.security.cs.allow-jit</key><true/></dict></plist>',
+          stderr: '',
+        };
+      }
+      if (argv.includes('--sign')) {
+        const target = argv[argv.length - 1];
+        if (path.resolve(String(target)) === path.resolve(lsPath)) {
+          const mutated = Buffer.from(fs.readFileSync(target));
+          mutated[mutated.length - 1] = (mutated[mutated.length - 1] + 7) & 0xff;
+          fs.writeFileSync(target, mutated);
+          signCount++;
+        }
+        return { status: 0, stdout: '', stderr: '' };
+      }
+      return { status: 0, stdout: '', stderr: '' };
+    };
+
+    const stateDir = path.join(tmp, 'state');
+    const manifestPath = manifest.getManifestPath({ stateDir });
+    const readEntry = () => {
+      const raw = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
+      const entries = Object.values(raw.entries || {});
+      assert.equal(entries.length, 1, 'expected exactly one manifest entry');
+      return entries[0];
+    };
+
+    const patched = unlockManager.runBatchPatch({
+      platform: 'darwin',
+      binaries: [appDir],
+      stateDir,
+      spawnSync: mockSpawn,
+    });
+    assert.equal(patched.ok, true, JSON.stringify(patched.results));
+
+    const ePatch = readEntry();
+    assert.equal(ePatch.original_sha256, fixtureSha, 'original_sha256 must equal the pre-patch fixture hash');
+    assert.equal(sha256Buffer(fs.readFileSync(ePatch.backup)), fixtureSha, '.orig backup keeps the original bytes');
+    assert.equal(ePatch.patched_sha256, sha256Buffer(fs.readFileSync(lsPath)), 'patched_sha256 tracks the signed bytes');
+
+    // restore #1: restores the backup, then codesign rewrites the bytes → disk hash != backup hash
+    const restore1 = unlockManager.runBatchRestore({
+      platform: 'darwin',
+      binaries: [appDir],
+      stateDir,
+      spawnSync: mockSpawn,
+    });
+    assert.equal(restore1.ok, true, JSON.stringify(restore1.results));
+    assert.equal(restore1.results[0].signed, true, 'restore #1 must re-sign the enclosing .app');
+    const diskAfterSign = sha256Buffer(fs.readFileSync(lsPath));
+    assert.notEqual(diskAfterSign, fixtureSha, 'codesign --sign must change on-disk bytes (guards against a vacuous test)');
+
+    const e1 = readEntry();
+    assert.equal(e1.original_sha256, fixtureSha, 'original_sha256 must stay equal to the backup hash after re-sign');
+    assert.equal(e1.original_sha256, sha256Buffer(fs.readFileSync(e1.backup)), 'original_sha256 must equal the .orig file hash');
+    assert.equal(e1.restored_sha256, diskAfterSign, 'restored_sha256 records the post-codesign disk hash');
+    assert.notEqual(e1.restored_sha256, e1.original_sha256, 'restored_sha256 must live in its own field, never in original_sha256');
+
+    // restore #2 (no --force): must be a clean no-op, never "备份文件 SHA-256 校验失败"
+    const signCountBeforeNoop = signCount;
+    const restore2 = unlockManager.runBatchRestore({
+      platform: 'darwin',
+      binaries: [appDir],
+      stateDir,
+      spawnSync: mockSpawn,
+    });
+    assert.equal(restore2.ok, true, JSON.stringify(restore2.results));
+    assert.equal(restore2.results[0].changed, false, 'second restore must be a no-op');
+    assert.equal(restore2.results[0].alreadyRestored, true);
+    assert.equal(signCount, signCountBeforeNoop, 'idempotent restore must not invoke codesign again');
+    const restore2Text = JSON.stringify(restore2.results);
+    assert.ok(!restore2Text.includes('SHA-256'), `second restore must not report a SHA-256 verification failure: ${restore2Text}`);
+    assert.equal(readEntry().original_sha256, fixtureSha, 'original_sha256 stays the backup hash after the no-op restore');
+
+    // restore #3 (--force): re-restores and re-signs, still keeping original_sha256 intact
+    const restore3 = unlockManager.runBatchRestore({
+      platform: 'darwin',
+      binaries: [appDir],
+      stateDir,
+      spawnSync: mockSpawn,
+      force: true,
+    });
+    assert.equal(restore3.ok, true, JSON.stringify(restore3.results));
+    assert.equal(restore3.results[0].changed, true, '--force must overwrite even when already restored');
+    assert.equal(restore3.results[0].signed, true, '--force restore re-signs the bundle');
+    const diskAfterForce = sha256Buffer(fs.readFileSync(lsPath));
+    const e3 = readEntry();
+    assert.equal(e3.original_sha256, fixtureSha, 'original_sha256 must survive --force restore');
+    assert.equal(e3.original_sha256, sha256Buffer(fs.readFileSync(e3.backup)));
+    assert.equal(e3.restored_sha256, diskAfterForce, '--force restore refreshes restored_sha256 with the new disk hash');
+    assert.ok(signCount >= 2, 'codesign must have been invoked at least twice');
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});

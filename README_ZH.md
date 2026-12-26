@@ -23,7 +23,7 @@
 确保已安装 [Node.js](https://nodejs.org/)（`>= 18.18.0`，**无需** `npm install`），克隆或下载解压仓库后进入目录执行：
 
 ```bash
-git clone [https://github.com/iliaoke/AntiGravity-Unlocked.git](https://github.com/iliaoke/AntiGravity-Unlocked.git)
+git clone https://github.com/iliaoke/AntiGravity-Unlocked.git
 cd AntiGravity-Unlocked
 
 # 一键解锁：构建桌面端独立副本 + 备份并修补全部本地客户端

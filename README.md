@@ -23,7 +23,7 @@ A zero-dependency, cross-platform region restriction unlocker for Google Antigra
 Make sure [Node.js](https://nodejs.org/) (`>= 18.18.0`) is installed (**no** `npm install` needed), then clone or extract the repository and run:
 
 ```bash
-git clone [https://github.com/iliaoke/AntiGravity-Unlocked.git](https://github.com/iliaoke/AntiGravity-Unlocked.git)
+git clone https://github.com/iliaoke/AntiGravity-Unlocked.git
 cd AntiGravity-Unlocked
 
 # One-command full unlock: builds isolated Desktop copy + backs up & patches all local clients

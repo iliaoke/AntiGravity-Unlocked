@@ -3413,3 +3413,204 @@ test('issue #13: collectScheduleWatchPaths reads array returned by discoverTarge
     fs.rmSync(tmp, { recursive: true, force: true });
   }
 });
+
+test('issue #65: macOS .app restore re-sign keeps original_sha256 pointing at the .orig backup (repeat/--force idempotent, legacy polluted manifest self-heals)', () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ag-issue-65-restore-sha-'));
+  try {
+    const ENT_PLIST =
+      '<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict><key>com.apple.security.cs.allow-jit</key><true/></dict></plist>';
+
+    // Mock `codesign` that ACTUALLY mutates the signed Mach-O bytes, exactly like the
+    // real tool does (a signed binary never matches the untouched `.orig` SHA-256).
+    const makeSigningSpawn = (signTag, calls) => (cmd, args) => {
+      if (cmd !== 'codesign') return { status: 0, stdout: '', stderr: '' };
+      if (Array.isArray(calls)) calls.push(args);
+      if (args.includes('--sign')) {
+        const signedTarget = args[args.length - 1];
+        try {
+          if (fs.statSync(signedTarget).isFile()) {
+            fs.appendFileSync(signedTarget, Buffer.from(`CODESIGN-BLOB:${signTag}`));
+          }
+        } catch {}
+        return { status: 0, stdout: '', stderr: '' };
+      }
+      if (args.includes('--entitlements')) {
+        return { status: 0, stdout: ENT_PLIST, stderr: '' };
+      }
+      return { status: 0, stdout: 'Identifier=com.google.language_server\n', stderr: '' };
+    };
+
+    const fxMacho = buildMachOArm64Fixture();
+    const originalSha = sha256Buffer(fxMacho.buf);
+    const macApp = path.join(tmp, 'ClonedIssue65.app');
+    const macLs = path.join(macApp, 'Contents', 'Resources', 'bin', 'language_server');
+    fs.mkdirSync(path.dirname(macLs), { recursive: true });
+    fs.mkdirSync(path.join(macApp, 'Contents', 'MacOS'), { recursive: true });
+    fs.writeFileSync(path.join(macApp, 'Contents', 'MacOS', 'Antigravity'), 'main', { mode: 0o755 });
+    fs.writeFileSync(macLs, fxMacho.buf, { mode: 0o755 });
+
+    const stateDir = path.join(tmp, 'state');
+    const patchRes = unlockManager.runBatchPatch({
+      platform: 'darwin',
+      binaries: [macApp],
+      stateDir,
+      spawnSync: makeSigningSpawn('patch'),
+    });
+    assert.equal(patchRes.ok, true, JSON.stringify(patchRes));
+
+    const manifestKey = manifest.normalizeManifestKey(macLs, 'darwin');
+    const readEntry = () => manifest.loadBackupManifest({ stateDir }).entries[manifestKey];
+    const entryAfterPatch = readEntry();
+    assert.ok(entryAfterPatch, 'manifest entry recorded for macOS language_server');
+    assert.equal(entryAfterPatch.original_sha256, originalSha, 'patch records the untouched .orig SHA-256');
+    assert.equal(sha256Buffer(fs.readFileSync(entryAfterPatch.backup)), originalSha, '.orig backup keeps original bytes');
+
+    // 1) First restore: re-signature changes the on-disk SHA-256, original_sha256 must NOT move.
+    const restoreCalls = [];
+    const restore1 = unlockManager.runBatchRestore({
+      platform: 'darwin',
+      binaries: [macApp],
+      stateDir,
+      spawnSync: makeSigningSpawn('restore-1', restoreCalls),
+    });
+    assert.equal(restore1.ok, true, JSON.stringify(restore1));
+    assert.equal(restore1.results[0].changed, true);
+    assert.equal(restore1.results[0].signed, true);
+    assert.ok(
+      restoreCalls.some((a) => a.includes('--sign') && a.includes(macApp)),
+      'enclosing .app bundle was re-signed after restore'
+    );
+
+    const diskAfterRestore1 = sha256Buffer(fs.readFileSync(macLs));
+    assert.notEqual(diskAfterRestore1, originalSha, 'codesign changed the on-disk SHA-256');
+
+    const entryAfterRestore1 = readEntry();
+    assert.equal(entryAfterRestore1.original_sha256, originalSha, 'original_sha256 still matches the .orig backup');
+    assert.equal(entryAfterRestore1.restored_sha256, diskAfterRestore1, 'post-sign disk hash tracked separately');
+    assert.ok(entryAfterRestore1.restored_at, 'restored_at recorded');
+    assert.equal(sha256Buffer(fs.readFileSync(entryAfterRestore1.backup)), originalSha, '.orig backup untouched');
+
+    // 2) Second restore must succeed (idempotent no-op) instead of failing SHA-256 verification.
+    const restore2 = unlockManager.runBatchRestore({
+      platform: 'darwin',
+      binaries: [macApp],
+      stateDir,
+      spawnSync: makeSigningSpawn('restore-2'),
+    });
+    assert.equal(restore2.ok, true, JSON.stringify(restore2));
+    assert.equal(restore2.results[0].ok, true, JSON.stringify(restore2.results[0]));
+    assert.equal(restore2.results[0].alreadyRestored, true);
+    assert.equal(restore2.results[0].changed, false);
+    assert.equal(sha256Buffer(fs.readFileSync(macLs)), diskAfterRestore1, 'no-op restore leaves the disk untouched');
+
+    // 3) `--force` restore stays idempotent, and still never rewrites original_sha256.
+    const restore3 = unlockManager.runBatchRestore({
+      platform: 'darwin',
+      binaries: [macApp],
+      stateDir,
+      force: true,
+      spawnSync: makeSigningSpawn('restore-3'),
+    });
+    assert.equal(restore3.ok, true, JSON.stringify(restore3));
+    assert.equal(restore3.results[0].changed, true);
+    assert.equal(restore3.results[0].signed, true);
+    const entryAfterForce = readEntry();
+    assert.equal(entryAfterForce.original_sha256, originalSha, '--force restore keeps original_sha256 intact');
+    assert.equal(sha256Buffer(fs.readFileSync(entryAfterForce.backup)), originalSha);
+    const diskAfterForce = sha256Buffer(fs.readFileSync(macLs));
+    assert.equal(entryAfterForce.restored_sha256, diskAfterForce);
+    assert.notEqual(diskAfterForce, originalSha);
+
+    // A second `--force` restore right after must also succeed.
+    const restore4 = unlockManager.runBatchRestore({
+      platform: 'darwin',
+      binaries: [macApp],
+      stateDir,
+      force: true,
+      spawnSync: makeSigningSpawn('restore-4'),
+    });
+    assert.equal(restore4.ok, true, JSON.stringify(restore4));
+    assert.equal(readEntry().original_sha256, originalSha);
+
+    // 4) Security: a genuinely corrupted `.orig` backup must STILL fail verification.
+    const backupPath = entryAfterForce.backup;
+    const goodBackup = fs.readFileSync(backupPath);
+    const corrupted = Buffer.from(goodBackup);
+    corrupted[corrupted.length - 1] ^= 0xff;
+    fs.writeFileSync(backupPath, corrupted);
+    const restoreCorrupt = unlockManager.runBatchRestore({
+      platform: 'darwin',
+      binaries: [macApp],
+      stateDir,
+      force: true,
+      spawnSync: makeSigningSpawn('restore-corrupt'),
+    });
+    assert.equal(restoreCorrupt.ok, false);
+    assert.equal(restoreCorrupt.results[0].ok, false);
+    assert.match(String(restoreCorrupt.results[0].error), /SHA-256/);
+    assert.equal(readEntry().original_sha256, originalSha, 'failed verification never rewrites the manifest');
+    fs.writeFileSync(backupPath, goodBackup);
+
+    // 5) Legacy manifest polluted by the pre-fix writeback (`original_sha256` = post-sign
+    //    disk hash, no restored_sha256 field) must self-heal instead of wedging forever.
+    //    The pre-fix run left exactly that hash on disk, so reproduce that state.
+    const pollutedSha = sha256Buffer(fs.readFileSync(macLs));
+    assert.notEqual(pollutedSha, originalSha);
+    const pollutedManifest = manifest.loadBackupManifest({ stateDir });
+    pollutedManifest.entries[manifestKey].original_sha256 = pollutedSha;
+    delete pollutedManifest.entries[manifestKey].restored_sha256;
+    pollutedManifest.entries[manifestKey].restored_at = '2024-01-01T00:00:00.000Z';
+    manifest.saveBackupManifest(pollutedManifest, { stateDir });
+
+    const legacyRestore = unlockManager.runBatchRestore({
+      platform: 'darwin',
+      binaries: [macApp],
+      stateDir,
+      spawnSync: makeSigningSpawn('restore-legacy'),
+    });
+    assert.equal(legacyRestore.ok, true, JSON.stringify(legacyRestore));
+    const healed = readEntry();
+    assert.equal(healed.original_sha256, originalSha, 'polluted original_sha256 repaired to the real .orig hash');
+    assert.equal(sha256Buffer(fs.readFileSync(healed.backup)), originalSha, 'backup file never rewritten');
+
+    // And the entry is usable afterwards (repeat restore + --force both succeed).
+    const legacyRestore2 = unlockManager.runBatchRestore({
+      platform: 'darwin',
+      binaries: [macApp],
+      stateDir,
+      spawnSync: makeSigningSpawn('restore-legacy-2'),
+    });
+    assert.equal(legacyRestore2.ok, true, JSON.stringify(legacyRestore2));
+    const legacyRestoreForce = unlockManager.runBatchRestore({
+      platform: 'darwin',
+      binaries: [macApp],
+      stateDir,
+      force: true,
+      spawnSync: makeSigningSpawn('restore-legacy-force'),
+    });
+    assert.equal(legacyRestoreForce.ok, true, JSON.stringify(legacyRestoreForce));
+    assert.equal(readEntry().original_sha256, originalSha);
+
+    // 6) Legacy polluted manifest + a corrupted `.orig` (matches neither its own
+    //    content-addressed name nor the recorded hash) must still fail closed.
+    const legacy2 = manifest.loadBackupManifest({ stateDir });
+    legacy2.entries[manifestKey].original_sha256 = sha256Buffer(fs.readFileSync(macLs));
+    legacy2.entries[manifestKey].restored_at = '2024-01-01T00:00:00.000Z';
+    delete legacy2.entries[manifestKey].restored_sha256;
+    manifest.saveBackupManifest(legacy2, { stateDir });
+    fs.writeFileSync(backupPath, corrupted);
+    const legacyCorrupt = unlockManager.runBatchRestore({
+      platform: 'darwin',
+      binaries: [macApp],
+      stateDir,
+      force: true,
+      spawnSync: makeSigningSpawn('restore-legacy-corrupt'),
+    });
+    assert.equal(legacyCorrupt.ok, false, 'corrupted backup must never be waved through as legacy pollution');
+    assert.equal(legacyCorrupt.results[0].ok, false);
+    assert.match(String(legacyCorrupt.results[0].error), /SHA-256/);
+    fs.writeFileSync(backupPath, goodBackup);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});

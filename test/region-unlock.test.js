@@ -1818,6 +1818,167 @@ test('audit fixes: status --strict default branch, idempotent double restore + m
   }
 });
 
+test('issue #65: macOS .app restore re-sign keeps original_sha256 pointing at the .orig backup so restore stays idempotent', () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ag-issue-65-'));
+  try {
+    const fxMacho = buildMachOArm64Fixture();
+    const originalLsSha = sha256Buffer(fxMacho.buf);
+
+    const makeApp = (name) => {
+      const app = path.join(tmp, name);
+      const ls = path.join(app, 'Contents', 'Resources', 'bin', 'language_server');
+      fs.mkdirSync(path.dirname(ls), { recursive: true });
+      fs.mkdirSync(path.join(app, 'Contents', 'MacOS'), { recursive: true });
+      fs.writeFileSync(path.join(app, 'Contents', 'MacOS', 'Antigravity'), 'main', { mode: 0o755 });
+      fs.writeFileSync(ls, fxMacho.buf, { mode: 0o755 });
+      return { app, ls };
+    };
+    const entryFor = (stateDir, targetLs) =>
+      Object.values(manifest.loadBackupManifest({ stateDir }).entries).find((e) => e.target_path === targetLs);
+
+    const { app: macApp, ls: macLs } = makeApp('Issue65Clone.app');
+    const stateDir = path.join(tmp, 'state');
+
+    // A real `codesign --force --sign` rewrites the signed Mach-O bytes on disk.
+    // The previous mock was a no-op, which is exactly why CI never caught the bug.
+    let signCount = 0;
+    const spawnWithRealSigning = (cmd, args) => {
+      if (cmd === 'codesign' && args.includes('--sign')) {
+        signCount++;
+        const signedPath = args[args.length - 1];
+        if (signedPath === macLs && fs.existsSync(macLs)) {
+          fs.appendFileSync(macLs, Buffer.from(`\n//codesign#${signCount}`));
+        }
+        return { status: 0, stdout: '', stderr: '' };
+      }
+      return { status: 0, stdout: '', stderr: '' };
+    };
+
+    const patchRes = unlockManager.runBatchPatch({
+      platform: 'darwin',
+      binaries: [macApp],
+      stateDir,
+      spawnSync: spawnWithRealSigning,
+    });
+    assert.equal(patchRes.ok, true, JSON.stringify(patchRes.results));
+    const backupPath = entryFor(stateDir, macLs).backup;
+    assert.equal(sha256Buffer(fs.readFileSync(backupPath)), originalLsSha);
+    assert.equal(entryFor(stateDir, macLs).original_sha256, originalLsSha);
+
+    // 1. First restore re-signs and really changes the bytes on disk
+    const restore1 = unlockManager.runBatchRestore({
+      platform: 'darwin',
+      binaries: [macApp],
+      stateDir,
+      spawnSync: spawnWithRealSigning,
+    });
+    assert.equal(restore1.ok, true, JSON.stringify(restore1.results));
+    assert.equal(restore1.results[0].changed, true);
+    assert.equal(restore1.results[0].signed, true);
+    const diskAfterRestore1 = sha256Buffer(fs.readFileSync(macLs));
+    assert.notEqual(diskAfterRestore1, originalLsSha, 'mock codesign must have rewritten the on-disk bytes');
+
+    // AC1: original_sha256 still describes the untouched `.orig` backup file
+    const entryAfterRestore1 = entryFor(stateDir, macLs);
+    assert.equal(
+      entryAfterRestore1.original_sha256,
+      originalLsSha,
+      'original_sha256 must stay equal to the .orig backup SHA-256'
+    );
+    assert.equal(sha256Buffer(fs.readFileSync(backupPath)), originalLsSha);
+    assert.equal(
+      entryAfterRestore1.signed_sha256,
+      diskAfterRestore1,
+      're-signed disk hash is recorded in signed_sha256 instead of original_sha256'
+    );
+    assert.ok(entryAfterRestore1.restored_at);
+
+    // AC2 + AC4: second restore without --force is an idempotent no-op (no duplicate codesign)
+    const signsBeforeSecondRestore = signCount;
+    const restore2 = unlockManager.runBatchRestore({
+      platform: 'darwin',
+      binaries: [macApp],
+      stateDir,
+      spawnSync: spawnWithRealSigning,
+    });
+    assert.equal(restore2.ok, true, JSON.stringify(restore2.results));
+    assert.equal(restore2.results[0].changed, false);
+    assert.equal(restore2.results[0].alreadyRestored, true);
+    assert.equal(signCount, signsBeforeSecondRestore, 'no-op restore must not re-run codesign');
+
+    // AC2: forced restore also succeeds (still no "Backup file SHA-256 verification failed")
+    const restore3 = unlockManager.runBatchRestore({
+      platform: 'darwin',
+      binaries: [macApp],
+      stateDir,
+      spawnSync: spawnWithRealSigning,
+      force: true,
+    });
+    assert.equal(restore3.ok, true, JSON.stringify(restore3.results));
+    assert.equal(restore3.results[0].changed, true);
+    assert.equal(entryFor(stateDir, macLs).original_sha256, originalLsSha);
+
+    // AC3: tampering with the `.orig` backup still fails closed on the backup SHA-256 check
+    const backupBytes = fs.readFileSync(backupPath);
+    const tamperedBackup = Buffer.from(backupBytes);
+    tamperedBackup[0] = tamperedBackup[0] ^ 0xff;
+    fs.writeFileSync(backupPath, tamperedBackup);
+    const restoreTamperedBackup = unlockManager.runBatchRestore({
+      platform: 'darwin',
+      binaries: [macApp],
+      stateDir,
+      spawnSync: spawnWithRealSigning,
+      force: true,
+    });
+    assert.equal(restoreTamperedBackup.ok, false);
+    assert.match(String(restoreTamperedBackup.results[0].error), /SHA-256/);
+    fs.writeFileSync(backupPath, backupBytes);
+
+    // AC3: tampering with `original_sha256` in the manifest also fails closed
+    const manifestState = manifest.loadBackupManifest({ stateDir });
+    const manifestKey = Object.keys(manifestState.entries).find(
+      (k) => manifestState.entries[k].target_path === macLs
+    );
+    manifestState.entries[manifestKey].original_sha256 = 'f'.repeat(64);
+    manifest.saveBackupManifest(manifestState, { stateDir });
+    const restoreBadManifest = unlockManager.runBatchRestore({
+      platform: 'darwin',
+      binaries: [macApp],
+      stateDir,
+      spawnSync: spawnWithRealSigning,
+      force: true,
+    });
+    assert.equal(restoreBadManifest.ok, false);
+    assert.match(String(restoreBadManifest.results[0].error), /SHA-256/);
+
+    // AC4: non-signed restore paths clear stale signed_sha256 (--skip-codesign on darwin)
+    const { app: noSignApp, ls: noSignLs } = makeApp('Issue65NoSign.app');
+    const noSignState = path.join(tmp, 'no-sign-state');
+    const noSignPatch = unlockManager.runBatchPatch({
+      platform: 'darwin',
+      binaries: [noSignApp],
+      stateDir: noSignState,
+      spawnSync: spawnWithRealSigning,
+      skipCodesign: true,
+    });
+    assert.equal(noSignPatch.ok, true, JSON.stringify(noSignPatch.results));
+    const noSignRestore = unlockManager.runBatchRestore({
+      platform: 'darwin',
+      binaries: [noSignApp],
+      stateDir: noSignState,
+      spawnSync: spawnWithRealSigning,
+      skipCodesign: true,
+    });
+    assert.equal(noSignRestore.ok, true, JSON.stringify(noSignRestore.results));
+    const noSignEntry = entryFor(noSignState, noSignLs);
+    assert.equal(noSignEntry.signed_sha256, null, 'non-signed restore must clear signed_sha256');
+    assert.equal(noSignEntry.original_sha256, originalLsSha);
+    assert.equal(sha256Buffer(fs.readFileSync(noSignLs)), originalLsSha);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
 test('audit fixes: x86-64 epilogue 0xe8 frame-size decoding, ASAR per-file integrity & unpacked dirs, Remote SSH legacy Node < 18 skip & stamp invalidation', () => {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ag-audit-fixes-2-'));
   try {

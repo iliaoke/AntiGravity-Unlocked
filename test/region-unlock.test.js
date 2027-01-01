@@ -1818,6 +1818,87 @@ test('audit fixes: status --strict default branch, idempotent double restore + m
   }
 });
 
+test('restore: macOS .app re-sign preserves original_sha256 and stays idempotent across repeated restore', () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ag-mac-restore-idem-'));
+  try {
+    const fxMacho = buildMachOArm64Fixture();
+    const appDir = path.join(tmp, 'ClonedIdem.app');
+    const lsPath = path.join(appDir, 'Contents', 'Resources', 'bin', 'language_server');
+    fs.mkdirSync(path.dirname(lsPath), { recursive: true });
+    fs.mkdirSync(path.join(appDir, 'Contents', 'MacOS'), { recursive: true });
+    fs.writeFileSync(path.join(appDir, 'Contents', 'MacOS', 'Antigravity'), 'main', { mode: 0o755 });
+    fs.writeFileSync(lsPath, fxMacho.buf, { mode: 0o755 });
+    const stateDir = path.join(tmp, 'state');
+
+    const patchRes = unlockManager.runBatchPatch({
+      platform: 'darwin',
+      binaries: [appDir],
+      stateDir,
+      spawnSync: () => ({ status: 0, stdout: '', stderr: '' }),
+    });
+    assert.equal(patchRes.ok, true, JSON.stringify(patchRes));
+
+    const manifestPath = manifest.getManifestPath({ stateDir });
+    const before = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
+    const entryKeys = Object.keys(before.entries);
+    assert.equal(entryKeys.length, 1);
+    const entryKey = entryKeys[0];
+    const originalSha = before.entries[entryKey].original_sha256;
+    assert.equal(originalSha, sha256Buffer(fs.readFileSync(before.entries[entryKey].backup)));
+
+    let signCount = 0;
+    const signingSpawn = (cmd, args) => {
+      if (cmd === 'codesign' && args.includes('--sign') && args[args.length - 1] === lsPath) {
+        signCount++;
+        const signedBuf = Buffer.concat([fs.readFileSync(lsPath), Buffer.from(`codesign-sig-${signCount}`)]);
+        fs.writeFileSync(lsPath, signedBuf, { mode: 0o755 });
+      }
+      return { status: 0, stdout: '', stderr: '' };
+    };
+
+    const first = unlockManager.runBatchRestore({ platform: 'darwin', binaries: [appDir], stateDir, spawnSync: signingSpawn });
+    assert.equal(first.ok, true, JSON.stringify(first));
+    assert.equal(first.results[0].signed, true);
+    const afterFirst = JSON.parse(fs.readFileSync(manifestPath, 'utf8')).entries[entryKey];
+    const signedSha1 = sha256Buffer(fs.readFileSync(lsPath));
+    assert.equal(afterFirst.original_sha256, originalSha, 'original_sha256 must stay tied to .orig backup');
+    assert.equal(afterFirst.restored_sha256, signedSha1, 'restored_sha256 records post-sign hash');
+    assert.notEqual(afterFirst.restored_sha256, originalSha, 'mock codesign rewrites bytes so signed hash differs');
+
+    const second = unlockManager.runBatchRestore({ platform: 'darwin', binaries: [appDir], stateDir, spawnSync: signingSpawn });
+    assert.equal(second.ok, true, JSON.stringify(second));
+    assert.equal(second.results[0].changed, false);
+    assert.equal(second.results[0].alreadyRestored, true);
+    const afterSecond = JSON.parse(fs.readFileSync(manifestPath, 'utf8')).entries[entryKey];
+    assert.equal(afterSecond.original_sha256, originalSha);
+
+    const forced = unlockManager.runBatchRestore({
+      platform: 'darwin',
+      binaries: [appDir],
+      stateDir,
+      spawnSync: signingSpawn,
+      force: true,
+    });
+    assert.equal(forced.ok, true, JSON.stringify(forced));
+    assert.equal(forced.results[0].changed, true);
+    assert.equal(forced.results[0].signed, true);
+    const afterForced = JSON.parse(fs.readFileSync(manifestPath, 'utf8')).entries[entryKey];
+    const signedSha2 = sha256Buffer(fs.readFileSync(lsPath));
+    assert.equal(afterForced.original_sha256, originalSha, 'force restore keeps original_sha256');
+    assert.equal(afterForced.restored_sha256, signedSha2);
+    assert.notEqual(signedSha2, signedSha1);
+
+    fs.writeFileSync(lsPath, Buffer.concat([fxMacho.buf, Buffer.from('external-tamper')]), { mode: 0o755 });
+    const rejected = unlockManager.runBatchRestore({ platform: 'darwin', binaries: [appDir], stateDir, spawnSync: signingSpawn });
+    assert.equal(rejected.ok, false);
+    assert.equal(rejected.results[0].ok, false);
+    const afterRejected = JSON.parse(fs.readFileSync(manifestPath, 'utf8')).entries[entryKey];
+    assert.equal(afterRejected.original_sha256, originalSha);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
 test('audit fixes: x86-64 epilogue 0xe8 frame-size decoding, ASAR per-file integrity & unpacked dirs, Remote SSH legacy Node < 18 skip & stamp invalidation', () => {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ag-audit-fixes-2-'));
   try {
